@@ -6,11 +6,13 @@ import { NODE_RELEASE, PRIVATE_NODE_DIR, installNode, planNodeInstall } from '..
 import type { ScanResult } from '../core/types.ts'
 
 /**
- * Which machine the board is showing, and the SSH connections behind it.
+ * The SSH connections behind the board's host tabs, and which tab is in front.
  *
- * The board starts on this machine every time. Choosing a host opens one
- * long-lived connection to it (see core/remote.ts); choosing another closes
- * it, so nothing keeps running on a host nobody is looking at.
+ * Every host in Settings gets one long-lived connection (see core/remote.ts),
+ * opened on its first scan and kept while the board runs, so switching tabs
+ * never connects and uploads all over again - over a proxy that takes a
+ * while. A host taken out of Settings is hung up on, which ends its remote
+ * scanner; quitting the board ends them all.
  */
 
 /** Built by scripts/build-remote.mjs into out/remote, next to this file's out/main. */
@@ -26,27 +28,40 @@ function loadScript(): Promise<Buffer> {
 }
 
 let active = ''
+let configured: readonly string[] = []
 const remotes = new Map<string, RemoteHost>()
 /** The claude binary each host's scan found, for resume commands run there. */
 const claudeBins = new Map<string, string>()
 
-/** The host being shown; '' is this machine. */
+/** The tab in front; '' is this machine. It is retried soonest when it fails. */
 export function activeHost(): string {
   return active
 }
 
-/** Only a configured host can be shown, so nothing else ever reaches ssh. */
-export function setActiveHost(host: string, configured: readonly string[]): void {
-  if (host && !(isValidHost(host) && configured.includes(host))) {
-    throw new Error(`${host} is not one of the hosts in Settings.`)
-  }
-  if (host === active) return
-  remotes.get(active)?.close()
-  remotes.delete(active)
+export function setActiveHost(host: string): void {
+  if (host && !configured.includes(host)) throw new Error(`${host} is not one of the hosts in Settings.`)
   active = host
 }
 
+/** The hosts in Settings, which are the only ones that ever reach ssh. */
+export function configuredHosts(): readonly string[] {
+  return configured
+}
+
+/** Follow Settings: hang up on any host no longer in it. */
+export function setConfiguredHosts(hosts: readonly string[]): void {
+  configured = hosts.filter(isValidHost)
+  for (const [host, remote] of remotes) {
+    if (configured.includes(host)) continue
+    remote.close()
+    remotes.delete(host)
+    claudeBins.delete(host)
+  }
+  if (active && !configured.includes(active)) active = ''
+}
+
 async function remoteFor(host: string): Promise<RemoteHost> {
+  if (!configured.includes(host)) throw new Error(`${host} is not one of the hosts in Settings.`)
   let remote = remotes.get(host)
   if (!remote) {
     remote = new RemoteHost(host, { script: await loadScript() })
@@ -76,9 +91,8 @@ export function remoteClaudeBin(host: string): string | undefined {
   return claudeBins.get(host)
 }
 
-/** Stop a session on the host being shown; the identity check runs over there. */
+/** Stop a session on a host; the identity check runs over there. */
 export async function stopRemote(host: string, pid: number, tty: string | null): Promise<boolean> {
-  if (host !== active) throw new Error(`${host} is not the host being shown.`)
   return (await remoteFor(host)).stop(pid, tty)
 }
 

@@ -26,14 +26,28 @@ interface Command {
 }
 
 
+/** What a tab shows before its host's first scan has landed. */
+function notYet(host: string): ScanResult {
+  return { sessions: [], scannedAt: 0, host: host || undefined }
+}
+
 export default function App() {
-  const [scan, setScan] = useState<ScanResult>({ sessions: [], scannedAt: 0 })
+  /*
+   * Every host's latest board, keyed by host ('' is this machine), and the tab
+   * in front. Main scans every host all the time and tags each scan with its
+   * host, so switching tabs is only a change of which board is drawn - and
+   * one host's sessions can never land under another host's name.
+   */
+  const [boards, setBoards] = useState<Record<string, ScanResult>>({})
+  const [host, setHostState] = useState('')
   const [notes, setNotes] = useState<NoteMap>({})
   const [config, setConfig] = useState<BoardConfig>(DEFAULT_CONFIG)
-  const [scanning, setScanning] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
 
-  const [query, setQuery] = useState('')
-  const [project, setProject] = useState('all')
+  // Per tab, the filter text and the project: each machine has its own
+  // sessions, so what narrows one board down means nothing on the next.
+  const [queryByHost, setQueryByHost] = useState<Record<string, string>>({})
+  const [projectByHost, setProjectByHost] = useState<Record<string, string>>({})
   const [showFinished, setShowFinished] = useState(false)
   const [sort, setSort] = useState<SortKey>('activity')
 
@@ -48,44 +62,34 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
 
-  /*
-   * The machine being shown; '' is this one. Main owns the choice and tags
-   * every scan with it, so the board can never show one host's sessions under
-   * another host's name.
-   */
-  const host = scan.host ?? ''
+  const scan = boards[host] ?? notYet(host)
+  const query = queryByHost[host] ?? ''
+  const setQuery = useCallback(
+    (q: string) => setQueryByHost((prev) => ({ ...prev, [host]: q })),
+    [host],
+  )
+  const project = projectByHost[host] ?? 'all'
+  const setProject = useCallback(
+    (p: string) => setProjectByHost((prev) => ({ ...prev, [host]: p })),
+    [host],
+  )
 
-  /*
-   * The host last asked for. A scan of the previous host can already be on its
-   * way when the host is switched; landing after the switch, it would put that
-   * machine's cards back up. Main announces every switch with an empty scan
-   * (`scannedAt: 0`) for the new host, which is what moves this along - so a
-   * switch main makes by itself, like removing the host in Settings, is
-   * followed too. Null until the first switch: accept whatever comes.
-   */
-  const wantedHost = useRef<string | null>(null)
-  const accept = useCallback((result: ScanResult): boolean => {
-    const h = result.host ?? ''
-    if (result.scannedAt === 0) wantedHost.current = h
-    return wantedHost.current === null || h === wantedHost.current
+  const land = useCallback((result: ScanResult) => {
+    setBoards((prev) => ({ ...prev, [result.host ?? '']: result }))
   }, [])
 
   // Initial load, then sit on the push channel - the renderer never polls.
   useEffect(() => {
-    void Promise.all([api.loadNotes(), api.loadConfig(), api.scan()]).then(
-      ([loadedNotes, loadedConfig, first]) => {
+    void Promise.all([api.loadNotes(), api.loadConfig(), api.boards(), api.activeHost()]).then(
+      ([loadedNotes, loadedConfig, scanned, active]) => {
         setNotes(loadedNotes)
         setConfig(loadedConfig)
-        setScan(first)
-        setScanning(false)
+        for (const board of scanned) land(board)
+        setHostState(active)
       },
     )
-    return api.onSessions((result) => {
-      if (!accept(result)) return
-      setScan(result)
-      setScanning(false)
-    })
-  }, [accept])
+    return api.onSessions(land)
+  }, [land])
 
   // Re-render on a timer so the "4m ago" labels stay honest between scans.
   const [, setTick] = useState(0)
@@ -222,30 +226,39 @@ export default function App() {
   )
 
   const onRefresh = useCallback(() => {
-    setScanning(true)
-    void api.scan().then((r) => {
-      if (accept(r)) setScan(r)
-      setScanning(false)
-    })
-  }, [accept])
+    setRefreshing(true)
+    void api
+      .scan(host)
+      .then(land)
+      .catch(() => {})
+      .finally(() => setRefreshing(false))
+  }, [host, land])
 
   const onSaveConfig = useCallback((patch: Partial<BoardConfig>) => {
     void api.saveConfig(patch).then(setConfig)
   }, [])
 
   /*
-   * Switch machine. The board empties at once, saying where it is connecting,
-   * rather than leaving the last host's cards up under the new host's name.
+   * Bring a tab to the front. Its board is already there from the background
+   * scans; main rescans it now as well. Selection and ticks are per machine -
+   * a bulk delete cannot mix hosts - so they are cleared.
    */
   const onHost = useCallback((next: string) => {
-    wantedHost.current = next
+    setHostState(next)
     setSelectedKey(null)
     setCheckedKeys(new Set())
-    setScan({ sessions: [], scannedAt: 0, host: next || undefined })
     void api.setHost(next).catch((err) =>
-      setScan({ sessions: [], scannedAt: Date.now(), host: next || undefined, error: remoteMessage(err) }),
+      land({ ...notYet(next), scannedAt: Date.now(), error: remoteMessage(err) }),
     )
-  }, [])
+  }, [land])
+
+  // A notification was clicked: show the tab its session is on.
+  useEffect(() => api.onShowHost(onHost), [onHost])
+
+  // The tab in front was taken out of Settings: back to this machine.
+  useEffect(() => {
+    if (host && !config.remoteHosts.includes(host)) onHost('')
+  }, [host, config.remoteHosts, onHost])
 
   const projects = useMemo(
     () => [...new Set(scan.sessions.map((s) => projectName(s.cwd)))].sort(),
@@ -341,6 +354,38 @@ export default function App() {
       // A modal owns the keyboard while it is open.
       if (command || settingsOpen) return
 
+      const tabs = ['', ...config.remoteHosts]
+
+      // Cmd+1-9 (Ctrl on Linux) for the tabs, in order, as in a browser.
+      if (/^[1-9]$/.test(e.key) && (api.platform === 'darwin' ? e.metaKey : e.ctrlKey)) {
+        const next = tabs[Number(e.key) - 1]
+        if (next !== undefined) {
+          e.preventDefault()
+          if (next !== host) onHost(next)
+        }
+        return
+      }
+
+      /*
+       * Cmd+Shift+[ and Cmd+Shift+] for the tab to the left and to the right,
+       * wrapping round at the ends, as in Chrome on macOS. Matched on the key
+       * as well as the character: with Shift held it types { and }, and on
+       * other layouts the brackets sit elsewhere.
+       */
+      const bracket =
+        e.code === 'BracketLeft' || e.key === '[' || e.key === '{'
+          ? -1
+          : e.code === 'BracketRight' || e.key === ']' || e.key === '}'
+            ? 1
+            : 0
+      if (api.platform === 'darwin' && bracket && e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        const at = Math.max(0, tabs.indexOf(host))
+        const next = tabs[(at + bracket + tabs.length) % tabs.length]
+        if (next !== host) onHost(next)
+        return
+      }
+
       if (e.key === 'f' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault()
         searchRef.current?.focus()
@@ -414,7 +459,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [visible, selectedKey, move, onFocusTty, onToggleChecked, command, settingsOpen])
+  }, [
+    visible,
+    selectedKey,
+    move,
+    onFocusTty,
+    onToggleChecked,
+    command,
+    settingsOpen,
+    config.remoteHosts,
+    host,
+    onHost,
+  ])
 
   const onSelectAllShown = useCallback(() => {
     setCheckedKeys(new Set(visible.map((s) => s.key)))
@@ -478,9 +534,10 @@ export default function App() {
         shown={visible.length}
         onRefresh={onRefresh}
         onSettings={() => setSettingsOpen(true)}
-        scanning={scanning}
+        scanning={refreshing || scan.scannedAt === 0}
         host={host}
         hosts={config.remoteHosts}
+        boards={boards}
         onHost={onHost}
       />
 
