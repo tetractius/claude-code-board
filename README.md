@@ -310,7 +310,9 @@ title bar, after `localhost`. Every host is scanned all the time, not just the
 tab in front, so switching tabs is instant: the board is already there,
 however slow the host is to reach. From the back, a tab shows how many of its
 sessions are waiting on you, and a `!` when the host cannot be reached, with
-ssh's reason on hover. `Cmd+1`…`Cmd+9` (`Ctrl` on Linux) switch tabs in order.
+ssh's reason on hover. `Cmd+1`…`Cmd+9` (`Ctrl` on Linux) switch tabs in order, and on macOS
+`Cmd+Shift+[` and `Cmd+Shift+]` go to the tab on the left and on the right, as in
+Chrome. Each tab keeps its own filter text and project.
 Each host has its own colour, on its tab and as a line across the top of the
 window; this machine has none.
 
@@ -380,8 +382,9 @@ hooks install on this machine only.
 
 | Key | Does |
 | --- | --- |
-| `Ctrl+F` / `Cmd+F` | focus the filter box and select what is in it |
+| `Ctrl+F` / `Cmd+F` | focus the filter box and select what is in it. Each tab has its own filter |
 | `Cmd+1`…`Cmd+9` (`Ctrl` on Linux) | show that host's tab: `localhost` first, then the hosts in Settings order |
+| `Cmd+Shift+[` / `Cmd+Shift+]` (macOS) | the tab to the left / to the right, wrapping round, as in Chrome |
 | `Enter` in the filter box | hand off to the grid, selecting the first result |
 | `↑ ↓ ← →` | move between cards (down and up step a full row) |
 | `Enter` on a card | jump to that session's terminal — same as clicking its `↗ ttys…` chip |

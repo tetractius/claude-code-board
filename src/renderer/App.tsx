@@ -44,8 +44,9 @@ export default function App() {
   const [config, setConfig] = useState<BoardConfig>(DEFAULT_CONFIG)
   const [refreshing, setRefreshing] = useState(false)
 
-  const [query, setQuery] = useState('')
-  // Per tab: each machine has its own projects.
+  // Per tab, the filter text and the project: each machine has its own
+  // sessions, so what narrows one board down means nothing on the next.
+  const [queryByHost, setQueryByHost] = useState<Record<string, string>>({})
   const [projectByHost, setProjectByHost] = useState<Record<string, string>>({})
   const [showFinished, setShowFinished] = useState(false)
   const [sort, setSort] = useState<SortKey>('activity')
@@ -62,6 +63,11 @@ export default function App() {
   const gridRef = useRef<HTMLDivElement>(null)
 
   const scan = boards[host] ?? notYet(host)
+  const query = queryByHost[host] ?? ''
+  const setQuery = useCallback(
+    (q: string) => setQueryByHost((prev) => ({ ...prev, [host]: q })),
+    [host],
+  )
   const project = projectByHost[host] ?? 'all'
   const setProject = useCallback(
     (p: string) => setProjectByHost((prev) => ({ ...prev, [host]: p })),
@@ -334,13 +340,35 @@ export default function App() {
       // A modal owns the keyboard while it is open.
       if (command || settingsOpen) return
 
+      const tabs = ['', ...config.remoteHosts]
+
       // Cmd+1-9 (Ctrl on Linux) for the tabs, in order, as in a browser.
       if (/^[1-9]$/.test(e.key) && (api.platform === 'darwin' ? e.metaKey : e.ctrlKey)) {
-        const next = ['', ...config.remoteHosts][Number(e.key) - 1]
+        const next = tabs[Number(e.key) - 1]
         if (next !== undefined) {
           e.preventDefault()
           if (next !== host) onHost(next)
         }
+        return
+      }
+
+      /*
+       * Cmd+Shift+[ and Cmd+Shift+] for the tab to the left and to the right,
+       * wrapping round at the ends, as in Chrome on macOS. Matched on the key
+       * as well as the character: with Shift held it types { and }, and on
+       * other layouts the brackets sit elsewhere.
+       */
+      const bracket =
+        e.code === 'BracketLeft' || e.key === '[' || e.key === '{'
+          ? -1
+          : e.code === 'BracketRight' || e.key === ']' || e.key === '}'
+            ? 1
+            : 0
+      if (api.platform === 'darwin' && bracket && e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        const at = Math.max(0, tabs.indexOf(host))
+        const next = tabs[(at + bracket + tabs.length) % tabs.length]
+        if (next !== host) onHost(next)
         return
       }
 

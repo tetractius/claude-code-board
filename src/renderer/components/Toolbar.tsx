@@ -120,7 +120,10 @@ export default function Toolbar(p: Props) {
             value={p.query}
             onChange={(e) => p.onQuery(e.target.value)}
             placeholder="filter title, path, uuid…   ⌃F"
-            title="Ctrl+F to focus. Enter drops into the grid; arrows move; Enter opens the terminal."
+            title={
+              'Filters this tab only; each tab keeps its own. Ctrl+F to focus. ' +
+              'Enter drops into the grid; arrows move; Enter opens the terminal.'
+            }
             spellCheck={false}
             className="no-drag w-56 rounded border border-suture bg-slab px-2 py-1 text-[12px]
                        text-bone placeholder:text-ash/60 focus:border-mortis focus:outline-none"
