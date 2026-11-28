@@ -18,7 +18,8 @@ board release expects:
 
 | Board | Claude Code | Status reporting |
 | --- | --- | --- |
-| **0.2.2** | **2.1.329** (built and tested against) | as 0.2.1; ctx % measured against each model's own window; delete on remote hosts |
+| **0.2.3** | **2.1.332** (built and tested against) | as 0.2.2; a tab per host, each kept connected; a background job carried on in a copy shows as continued, and Resume on a background job attaches to it |
+| 0.2.2 | 2.1.329 | as 0.2.1; ctx % measured against each model's own window; delete on remote hosts. **A background job carried on in a copy stays blocked beside it, and Resume on a background job starts such a copy**; every host switch reconnects from scratch |
 | 0.2.1 | 2.1.328 | as 0.2.0, but a note no longer shows as empty when the board starts. **ctx % reads 80–99% for current (1M) models from 160k tokens up**, and on 2.1.28x–2.1.327 a live card can show an older session's title and ctx |
 | 0.2.0 | 2.1.328 | full `idle` / `busy` / `waiting` again — 2.1.328 writes `~/.claude/sessions/<pid>.json` once more; remote hosts over SSH. **A note can show as empty at launch, and typing into it overwrites it** |
 | 0.1.5 | 2.1.285 | as 0.1.4, but survives `claude agents --json` breaking |
@@ -40,6 +41,13 @@ and `version`, so the board reports idle / busy / waiting once more. It reads
 that file whenever it exists, so no change was needed. Which release brought
 the file back, somewhere in 2.1.286–2.1.328, is untested here. The optional
 status hooks (Settings) give the same on versions that do not write it.
+
+Claude 2.1.332 lists interactive sessions in `claude agents --json` again,
+beside background ones. The board already matches each one to the session it
+finds from the live pid, so each still shows once. On a background session,
+`claude --resume` refuses or starts a copy of the conversation, so from 0.2.3
+the board opens background jobs with `claude attach <id>` instead (see
+[Background jobs carried on in a copy](#background-jobs-carried-on-in-a-copy)).
 
 Up to 0.1.4 a failure of `claude agents --json --all` aborted the whole scan and
 returned nothing, so a single change to that command emptied the board even
