@@ -11,12 +11,22 @@ import type { HostTest } from '../main/hosts.ts'
  * is served from a remote host.
  */
 const api = {
-  scan: (): Promise<ScanResult> => ipcRenderer.invoke(CHANNELS.scan),
+  /** Rescan one host ('' is this machine); resolves with its fresh board. */
+  scan: (host: string): Promise<ScanResult> => ipcRenderer.invoke(CHANNELS.scan, host),
+  /** Every host's latest board, as scanned so far. */
+  boards: (): Promise<ScanResult[]> => ipcRenderer.invoke(CHANNELS.boards),
 
+  /** Each scan as it lands, for any host; `host` says which. */
   onSessions: (cb: (result: ScanResult) => void): (() => void) => {
     const handler = (_e: unknown, result: ScanResult) => cb(result)
     ipcRenderer.on(CHANNELS.sessionsPushed, handler)
     return () => ipcRenderer.off(CHANNELS.sessionsPushed, handler)
+  },
+  /** Main asks for a tab to be brought to the front: a notification was clicked. */
+  onShowHost: (cb: (host: string) => void): (() => void) => {
+    const handler = (_e: unknown, host: string) => cb(host)
+    ipcRenderer.on(CHANNELS.showHost, handler)
+    return () => ipcRenderer.off(CHANNELS.showHost, handler)
   },
 
   loadNotes: (): Promise<NoteMap> => ipcRenderer.invoke(CHANNELS.notesLoad),
@@ -44,8 +54,9 @@ const api = {
   stopSession: (pid: number, tty: string | null, host?: string): Promise<boolean> =>
     ipcRenderer.invoke(CHANNELS.stopSession, pid, tty, host),
 
-  /** The host being shown; '' is this machine. */
+  /** The tab in front; '' is this machine. */
   activeHost: (): Promise<string> => ipcRenderer.invoke(CHANNELS.hostGet),
+  /** Bring a host's tab to the front, which rescans it now. */
   setHost: (host: string): Promise<string> => ipcRenderer.invoke(CHANNELS.hostSet, host),
   /** Connect to a host once and say what is there; a host must pass it to be added. */
   testHost: (host: string): Promise<HostTest> => ipcRenderer.invoke(CHANNELS.hostTest, host),

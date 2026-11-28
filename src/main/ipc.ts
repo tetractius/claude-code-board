@@ -1,7 +1,9 @@
 /** The IPC contract, shared by main and preload. */
 export const CHANNELS = {
   scan: 'board:scan',
+  boards: 'board:boards',
   sessionsPushed: 'board:sessions',
+  showHost: 'board:show-host',
   notesLoad: 'board:notes:load',
   notesSet: 'board:notes:set',
   configLoad: 'board:config:load',

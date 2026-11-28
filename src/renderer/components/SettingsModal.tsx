@@ -122,8 +122,8 @@ type Check =
   | { phase: 'done'; ok: boolean; text: string; canInstall?: boolean }
 
 /**
- * The machines the host menu in the title bar can switch to. A host must pass
- * a test to be added, so the menu never offers one that cannot work; when the
+ * The machines the board has a tab for. A host must pass a test to be added,
+ * so there is never a tab for one that cannot work; when the
  * only thing missing is Node, the test offers to install the board's own.
  *
  * Only a destination is stored - a host, optionally with a user - so this says

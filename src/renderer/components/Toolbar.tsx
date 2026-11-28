@@ -1,8 +1,8 @@
 import type { RefObject } from 'react'
-import HostMenu from './HostMenu.tsx'
+import HostTabs from './HostTabs.tsx'
 import { statusStyle } from '../lib/format.ts'
 import { hostColor } from '../lib/hosts.ts'
-import type { Status } from '../../core/types.ts'
+import type { ScanResult, Status } from '../../core/types.ts'
 
 export type SortKey = 'activity' | 'title' | 'project'
 
@@ -34,9 +34,11 @@ interface Props {
   onRefresh: () => void
   onSettings: () => void
   scanning: boolean
-  /** The host being shown; '' is this machine. */
+  /** The tab in front; '' is this machine. */
   host: string
   hosts: readonly string[]
+  /** Each host's latest board, for what its tab says from the back. */
+  boards: Readonly<Record<string, ScanResult>>
   onHost: (host: string) => void
 }
 
@@ -138,8 +140,6 @@ export default function Toolbar(p: Props) {
             ))}
           </select>
 
-          <HostMenu host={p.host} hosts={p.hosts} onHost={p.onHost} onManage={p.onSettings} />
-
           <label className="no-drag flex cursor-pointer items-center gap-1.5 text-[12px] text-ash">
             <input
               type="checkbox"
@@ -168,6 +168,14 @@ export default function Toolbar(p: Props) {
           </button>
         </div>
       </div>
+
+      <HostTabs
+        host={p.host}
+        hosts={p.hosts}
+        boards={p.boards}
+        onHost={p.onHost}
+        onManage={p.onSettings}
+      />
 
       {p.checkedCount > 0 ? (
         <div className="no-drag flex flex-wrap items-center gap-2 border-t border-clot/30

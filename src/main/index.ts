@@ -30,9 +30,11 @@ import { watchClaudeState } from './watcher.ts'
 import {
   activeHost,
   closeAll,
+  configuredHosts,
   remoteClaudeBin,
   scanHost,
   setActiveHost,
+  setConfiguredHosts,
   stopRemote,
   testHost,
   installRemoteNode,
@@ -55,19 +57,39 @@ const ICON_PNG = app.isPackaged
 let win: BrowserWindow | null = null
 let pollTimer: NodeJS.Timeout | null = null
 let stopWatching: (() => void) | null = null
-/** Guards against overlapping scans when watch events arrive in a burst. */
-let scanning = false
-let rescanQueued = false
-/** Statuses at the last pushed scan, to notify on transitions only. */
-let lastStatuses: StatusSnapshot | null = null
-/** Finished sessions held until they have stayed idle; see `settleFinished`. */
-const pendingFinishes: PendingFinishes = new Map()
 /** Held until dismissed: a garbage-collected Notification drops its click handler. */
 const shown = new Set<Notification>()
 
-async function runScan(): Promise<ScanResult> {
+/*
+ * One board per host, '' being this machine. Every host in Settings is scanned
+ * all the time, not just the tab in front, so switching tabs shows a board at
+ * once instead of reconnecting - and a session on another machine that starts
+ * waiting on you still says so.
+ */
+const boards = new Map<string, ScanResult>()
+
+/**
+ * Per host: statuses at its last pushed scan, to notify on transitions only,
+ * and finished sessions held until they have stayed idle (`settleFinished`).
+ * Kept apart so that one host's scan never reads as another's changes.
+ */
+const attention = new Map<string, { last: StatusSnapshot | null; pending: PendingFinishes }>()
+
+/**
+ * A host in the background that cannot be reached is retried less and less
+ * often, up to every five minutes, rather than an ssh every few seconds. The
+ * tab in front is retried at every poll, since someone is looking at it.
+ */
+const backoff = new Map<string, { failures: number; until: number }>()
+const RETRY_BASE_MS = 10_000
+const RETRY_MAX_MS = 5 * 60_000
+
+function allHosts(): string[] {
+  return ['', ...configuredHosts()]
+}
+
+async function runScan(host: string): Promise<ScanResult> {
   const config = await loadConfig()
-  const host = activeHost()
   if (host) {
     return scanHost(host, {
       finishedLimit: config.finishedLimit,
@@ -81,31 +103,75 @@ async function runScan(): Promise<ScanResult> {
   })
 }
 
-async function pushScan(): Promise<void> {
-  if (scanning) {
-    rescanQueued = true
-    return
-  }
-  scanning = true
+async function scanOnce(host: string): Promise<void> {
   try {
-    const result = await runScan()
-    // The host was switched while this scan ran: it is the old host's board,
-    // so drop it and scan the one now being shown.
-    if ((result.host ?? '') !== activeHost()) {
-      rescanQueued = true
-      return
+    const result = await runScan(host)
+    // Taken out of Settings while this ran.
+    if (!allHosts().includes(host)) return
+    if (host && result.error && result.sessions.length === 0) {
+      const failures = (backoff.get(host)?.failures ?? 0) + 1
+      const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (failures - 1))
+      backoff.set(host, { failures, until: Date.now() + wait })
+    } else {
+      backoff.delete(host)
     }
+    boards.set(host, result)
     win?.webContents.send(CHANNELS.sessionsPushed, result)
-    await notifyAttention(result)
+    await notifyAttention(host, result)
   } catch (err) {
-    console.error('[board] scan failed:', err)
-  } finally {
-    scanning = false
-    if (rescanQueued) {
-      rescanQueued = false
-      void pushScan()
-    }
+    console.error(`[board] scan of ${host || 'this machine'} failed:`, err)
   }
+}
+
+/*
+ * At most one scan per host at a time, and at most one more queued behind it:
+ * watch events arrive in bursts, and a slow host can take longer than the poll
+ * interval. The promise settles once a scan that started after the call has
+ * landed, so a refresh can wait for fresh data rather than the one in flight.
+ */
+const inflight = new Map<string, Promise<void>>()
+const queued = new Map<string, Promise<void>>()
+
+function startScan(host: string): Promise<void> {
+  const run = scanOnce(host).finally(() => inflight.delete(host))
+  inflight.set(host, run)
+  return run
+}
+
+function pushScan(host: string): Promise<void> {
+  const running = inflight.get(host)
+  if (!running) return startScan(host)
+  let next = queued.get(host)
+  if (!next) {
+    next = running.then(() => {
+      queued.delete(host)
+      return startScan(host)
+    })
+    queued.set(host, next)
+  }
+  return next
+}
+
+/** A poll: every host that is due. */
+function pollAll(): void {
+  const now = Date.now()
+  for (const host of allHosts()) {
+    const wait = backoff.get(host)
+    if (wait && host !== activeHost() && now < wait.until) continue
+    void pushScan(host)
+  }
+}
+
+/** Forget a host taken out of Settings, and close its connection. */
+function followSettings(hosts: readonly string[]): void {
+  setConfiguredHosts(hosts)
+  for (const host of [...boards.keys(), ...attention.keys(), ...backoff.keys()]) {
+    if (allHosts().includes(host)) continue
+    boards.delete(host)
+    attention.delete(host)
+    backoff.delete(host)
+  }
+  updateBadge()
 }
 
 function showBoard(): void {
@@ -130,37 +196,53 @@ function notify(s: BoardSession, body: string): void {
   n.on('close', () => shown.delete(n))
   n.on('click', () => {
     shown.delete(n)
-    if (s.host) {
-      void focusRemoteSession(s).then((app) => app || showBoard())
-    } else if (s.where.type === 'tty' && process.platform === 'darwin') {
-      focusTty(s.where.label).catch(showBoard)
-    } else {
+    // Back on the board, on the tab the session is on.
+    const onBoard = () => {
       showBoard()
+      win?.webContents.send(CHANNELS.showHost, s.host ?? '')
+    }
+    if (s.host) {
+      void focusRemoteSession(s).then((app) => app || onBoard())
+    } else if (s.where.type === 'tty' && process.platform === 'darwin') {
+      focusTty(s.where.label).catch(onBoard)
+    } else {
+      onBoard()
     }
   })
   n.show()
 }
 
-async function notifyAttention(result: ScanResult): Promise<void> {
+/**
+ * The Dock badge counts what is waiting on you right now, on every host,
+ * whatever the notification settings - it is the glance that replaces opening
+ * the board. It only shows on macOS, and on Linux under a Unity launcher: on
+ * GNOME and KDE `setBadgeCount` does nothing and returns false. Nothing
+ * depends on it, so there is no guard - the notifications still work there.
+ */
+function updateBadge(): void {
+  let waiting = 0
+  for (const board of boards.values()) {
+    waiting += board.sessions.filter((s) => NEEDS_ATTENTION.has(s.status)).length
+  }
+  app.setBadgeCount(waiting)
+}
+
+async function notifyAttention(host: string, result: ScanResult): Promise<void> {
   // A failed scan returns no sessions; diffing against it would announce every
   // waiting session again once the next scan succeeds.
   if (result.sessions.length === 0 && result.error) return
+  updateBadge()
 
-  // The Dock badge counts what is waiting on you right now, whatever the
-  // notification settings - it is the glance that replaces opening the board.
-  // It only shows on macOS, and on Linux under a Unity launcher: on GNOME and
-  // KDE `setBadgeCount` does nothing and returns false. Nothing depends on it,
-  // so there is no guard - the notifications still work there.
-  app.setBadgeCount(result.sessions.filter((s) => NEEDS_ATTENTION.has(s.status)).length)
-
-  const needing = newlyNeedingAttention(lastStatuses, result.sessions)
+  let state = attention.get(host)
+  if (!state) attention.set(host, (state = { last: null, pending: new Map() }))
+  const needing = newlyNeedingAttention(state.last, result.sessions)
   const finished = settleFinished(
-    pendingFinishes,
-    newlyFinished(lastStatuses, result.sessions),
+    state.pending,
+    newlyFinished(state.last, result.sessions),
     result.sessions,
     Date.now(),
   )
-  lastStatuses = snapshot(result.sessions)
+  state.last = snapshot(result.sessions)
   if (!Notification.isSupported()) return
 
   const config = await loadConfig()
@@ -172,29 +254,6 @@ async function notifyAttention(result: ScanResult): Promise<void> {
   }
 }
 
-/**
- * Statuses are diffed scan to scan to find what changed. Across a host switch
- * that diff is meaningless - every waiting session on the new host would be
- * announced as newly waiting - so it starts over.
- */
-function resetAttention(): void {
-  lastStatuses = null
-  pendingFinishes.clear()
-  app.setBadgeCount(0)
-}
-
-/** Show `host` ('' for this machine): an empty board saying so at once, then its scan. */
-function switchHost(host: string, configured: readonly string[]): void {
-  setActiveHost(host, configured)
-  resetAttention()
-  win?.webContents.send(CHANNELS.sessionsPushed, {
-    sessions: [],
-    scannedAt: 0,
-    host: host || undefined,
-  } satisfies ScanResult)
-  void pushScan()
-}
-
 function resumeCommandFor(s: BoardSession): string {
   return s.host
     ? buildRemoteResumeCommand(s, s.host, remoteClaudeBin(s.host))
@@ -204,11 +263,19 @@ function resumeCommandFor(s: BoardSession): string {
 async function startPolling(): Promise<void> {
   const { pollIntervalMs } = await loadConfig()
   if (pollTimer) clearInterval(pollTimer)
-  pollTimer = setInterval(() => void pushScan(), Math.max(1000, pollIntervalMs))
+  pollTimer = setInterval(pollAll, Math.max(1000, pollIntervalMs))
 }
 
 function registerIpc(): void {
-  ipcMain.handle(CHANNELS.scan, () => runScan())
+  // A rescan of one host, resolving with its board once fresh data is in.
+  ipcMain.handle(CHANNELS.scan, async (_e, host: string = activeHost()) => {
+    if (!allHosts().includes(host)) throw new Error(`${host} is not one of the hosts in Settings.`)
+    backoff.delete(host)
+    await pushScan(host)
+    return boards.get(host) ?? { sessions: [], scannedAt: 0, host: host || undefined }
+  })
+  // Every board scanned so far, for a window that opens after the scans began.
+  ipcMain.handle(CHANNELS.boards, () => [...boards.values()])
   ipcMain.handle(CHANNELS.notesLoad, () => loadNotes())
   ipcMain.handle(CHANNELS.notesSet, (_e, sessionId: string, text: string, ctx) =>
     setNote(sessionId, text, ctx ?? {}),
@@ -219,21 +286,26 @@ function registerIpc(): void {
     // A changed binary path invalidates the cached lookup, and a changed
     // interval needs the timer rebuilt.
     resetClaudeBin()
+    followSettings(next.remoteHosts)
     await startPolling()
-    // The host being shown was just removed from Settings: back to this machine.
-    if (activeHost() && !next.remoteHosts.includes(activeHost())) switchHost('', next.remoteHosts)
-    else void pushScan()
+    pollAll()
     return next
   })
   ipcMain.handle(CHANNELS.hostGet, () => activeHost())
-  ipcMain.handle(CHANNELS.hostSet, async (_e, host: string) => {
-    switchHost(host, (await loadConfig()).remoteHosts)
+  // The tab in front: rescanned now, and retried first if it cannot be reached.
+  ipcMain.handle(CHANNELS.hostSet, (_e, host: string) => {
+    setActiveHost(host)
+    backoff.delete(host)
+    void pushScan(host)
     return activeHost()
   })
   ipcMain.handle(CHANNELS.hostTest, (_e, host: string) => testHost(host))
   ipcMain.handle(CHANNELS.hostInstallNode, async (_e, host: string) => {
     const summary = await installRemoteNode(host)
-    if (host === activeHost()) void pushScan()
+    if (allHosts().includes(host)) {
+      backoff.delete(host)
+      void pushScan(host)
+    }
     return summary
   })
   ipcMain.handle(CHANNELS.focusRemote, (_e, session: BoardSession) => focusRemoteSession(session))
@@ -252,16 +324,16 @@ function registerIpc(): void {
   ipcMain.handle(CHANNELS.hooksStatus, () => hooksInstalled())
   ipcMain.handle(CHANNELS.hooksInstall, async () => {
     await installHooks()
-    void pushScan()
+    void pushScan('')
   })
   ipcMain.handle(CHANNELS.hooksUninstall, async () => {
     await uninstallHooks()
-    void pushScan()
+    void pushScan('')
   })
   ipcMain.handle(CHANNELS.stopSession, async (_e, pid: number, tty: string | null, host?: string) => {
     if (!Number.isInteger(pid) || pid <= 1) throw new Error(`not a pid: ${pid}`)
     const stopped = host ? await stopRemote(host, pid, tty) : await stopSession(pid, tty)
-    void pushScan()
+    void pushScan(host ?? '')
     return stopped
   })
   ipcMain.handle(CHANNELS.openExternal, (_e, url: string) => {
@@ -308,7 +380,7 @@ function createWindow(): void {
 
   win.once('ready-to-show', () => {
     win?.show()
-    void pushScan()
+    pollAll()
   })
 
   win.on('closed', () => {
@@ -333,11 +405,10 @@ void app.whenReady().then(async () => {
   }
 
   registerIpc()
+  setConfiguredHosts((await loadConfig()).remoteHosts)
   createWindow()
   // Local files changing say nothing about a remote host, which is polled.
-  stopWatching = watchClaudeState(() => {
-    if (!activeHost()) void pushScan()
-  })
+  stopWatching = watchClaudeState(() => void pushScan(''))
   await startPolling()
 
   app.on('activate', () => {

@@ -305,14 +305,23 @@ installing. Two features are macOS-only and degrade rather than fail:
 
 ## Remote hosts (SSH)
 
-The board always starts on this machine. Add hosts under **Settings → Remote
-hosts**, and the menu next to `sort:` in the title bar switches the whole board
-to one of them. Each host has its own colour, in the menu and as a line across
-the top of the window; this machine has none.
+Add hosts under **Settings → Remote hosts**, and each one gets a tab under the
+title bar, after `localhost`. Every host is scanned all the time, not just the
+tab in front, so switching tabs is instant: the board is already there,
+however slow the host is to reach. From the back, a tab shows how many of its
+sessions are waiting on you, and a `!` when the host cannot be reached, with
+ssh's reason on hover. `Cmd+1`…`Cmd+9` (`Ctrl` on Linux) switch tabs in order.
+Each host has its own colour, on its tab and as a line across the top of the
+window; this machine has none.
+
+Notifications and the Dock badge cover every host, not just the tab in front.
+Clicking a notification for a remote session brings forward the local
+terminal tab connected to it, if one can be found, and the board on that
+host's tab otherwise.
 
 A host is stored as you would type it after `ssh`: `devbox`, or with a user,
 `me@devbox`. Port, key file and jump hosts come from `~/.ssh/config`. A host
-is tested before it is added, so the menu only offers hosts that work. The
+is tested before it is added, so only hosts that work get a tab. The
 board connects with `BatchMode=yes`, so it never asks for a password. Set up
 key login once per host:
 
@@ -324,9 +333,12 @@ ssh devbox true         # must work without a password prompt
 
 The board does not reimplement its scanner as shell commands. It uploads the
 same scanner, bundled into one file, to `~/.claude-board/remote/` on the host,
-and uploads it again only when the board changes. While the host is selected,
-the scanner runs over a single SSH connection and answers a scan every poll
-interval. Switching away hangs up and stops it.
+and uploads it again only when the board changes. The scanner runs over a
+single SSH connection per host, opened on the first scan and kept while the
+board is running, and answers a scan every poll interval. Taking a host out of
+Settings hangs up and stops it there, and so does quitting the board. A host
+that cannot be reached is retried less and less often while its tab is in the
+back, up to every five minutes; in front, at every poll.
 
 The scanner needs **Node.js 18 or newer** on the host. A host's own Node is
 used if it has one. If it has none, the test offers to install the board's
@@ -361,7 +373,7 @@ says which one applies.
 | Delete, selecting for bulk delete | The same scripts as for a local session, each wrapped in `ssh -T devbox sh -s <<'ON_REMOTE'` so it runs on the host. See [Deleting](#deleting). |
 
 Notes are kept on this machine, keyed by session id, as for local sessions.
-Notifications fire for the host being shown, with its name in the title. Status
+Notifications fire for every host, with its name in the title. Status
 hooks install on this machine only.
 
 ## Keyboard
@@ -369,6 +381,7 @@ hooks install on this machine only.
 | Key | Does |
 | --- | --- |
 | `Ctrl+F` / `Cmd+F` | focus the filter box and select what is in it |
+| `Cmd+1`…`Cmd+9` (`Ctrl` on Linux) | show that host's tab: `localhost` first, then the hosts in Settings order |
 | `Enter` in the filter box | hand off to the grid, selecting the first result |
 | `↑ ↓ ← →` | move between cards (down and up step a full row) |
 | `Enter` on a card | jump to that session's terminal — same as clicking its `↗ ttys…` chip |
