@@ -23,6 +23,7 @@ const home = mkdtempSync(join(tmpdir(), 'board-scan-'))
 process.env.HOME = home
 const { scan } = await import('../src/core/scanner.ts')
 const { slugifyCwd } = await import('../src/core/registry.ts')
+const { buildResumeCommand } = await import('../src/core/commands.ts')
 
 const bin = join(home, 'bin')
 mkdirSync(bin)
@@ -217,6 +218,96 @@ try {
   for (const id of [uid('a'), uid('c')]) {
     assert.equal(old.sessions.find((s) => s.sessionId === id)?.live, false, `${id} is yesterday's`)
   }
+
+  /*
+   * A background job left blocked - its worker ended with Claude's daemon -
+   * and then carried on in a copy: `claude --resume` on a background session
+   * starts one under a new id. Claude still lists the job as blocked, so it
+   * sat on the board as needing you, beside the copy under the same name.
+   * The copy's transcript names the job in its `derived-from` record.
+   */
+  const asked = Date.now() - 10 * 60_000
+  const at = (ms: number) => new Date(ms).toISOString()
+  const jobFor = (short: string, sessionId: string, state: string, updatedAt: number) => {
+    mkdirSync(join(home, '.claude/jobs', short), { recursive: true })
+    writeFileSync(
+      join(home, '.claude/jobs', short, 'state.json'),
+      JSON.stringify({
+        state,
+        needs: 'Red or blue?',
+        detail: 'Red or blue?',
+        name: 'colours',
+        nameSource: 'user',
+        sessionId,
+        resumeSessionId: sessionId,
+        cwd: '/tmp/demo',
+        updatedAt: at(updatedAt),
+      }),
+    )
+    return { id: short, cwd: '/tmp/demo', kind: 'background', sessionId, name: 'colours', state }
+  }
+  const conversation = (id: string, lastAt: number, copyOf?: string) =>
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      [
+        { type: 'custom-title', customTitle: 'colours', sessionId: id },
+        copyOf && {
+          type: 'derived-from',
+          v: 1,
+          sessionId: id,
+          sessions: [
+            { type: 'claude_code_session', id: sid(9), via: 'launch', started: copyOf },
+            { type: 'claude_code_session', id: copyOf, via: 'fork' },
+          ],
+        },
+        // A copy starts with the original's messages, timestamps and all.
+        { type: 'user', message: { content: 'ask me' }, timestamp: at(asked - 60_000) },
+        { type: 'assistant', message: { content: 'Red or blue?' }, timestamp: at(lastAt) },
+      ]
+        .filter(Boolean)
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n',
+    )
+  const [blocked, copy] = [uid('e'), uid('f')]
+  const [untouched, unusedCopy] = [uid('1'), uid('2')]
+  const [chained, firstCopy, secondCopy] = [uid('3'), uid('4'), uid('5')]
+  conversation(blocked, asked - 30_000)
+  conversation(copy, Date.now() - 60_000, blocked)
+  // A copy made but not used since: what the job asked is still unanswered.
+  conversation(untouched, asked - 30_000)
+  conversation(unusedCopy, asked - 30_000, untouched)
+  // A copy of a copy is still the same conversation carrying on.
+  conversation(chained, asked - 30_000)
+  conversation(firstCopy, asked - 30_000, chained)
+  conversation(secondCopy, Date.now() - 60_000, firstCopy)
+  writeFileSync(
+    join(home, 'agents.json'),
+    JSON.stringify([
+      jobFor('eeeeeeee', blocked, 'blocked', asked),
+      jobFor('11111111', untouched, 'blocked', asked),
+      jobFor('33333333', chained, 'blocked', asked),
+    ]),
+  )
+
+  const left = await scan({ claudeBin: claude, finishedLimit: 0 })
+  const bySession = (id: string) => {
+    const s = left.sessions.find((x) => x.sessionId === id)
+    assert.ok(s, `${id} is on the board`)
+    return s
+  }
+  assert.equal(bySession(blocked).status, 'continued')
+  assert.deepEqual(bySession(blocked).continuedIn, { sessionId: copy, title: 'colours' })
+  assert.equal(bySession(blocked).needs, undefined, 'it no longer asks')
+  assert.equal(bySession(blocked).jobState, 'blocked', "Claude's own state stays visible")
+  assert.equal(bySession(copy).isFork, true)
+  assert.equal(bySession(copy).forkParentSessionId, blocked)
+  assert.equal(bySession(untouched).status, 'blocked')
+  assert.equal(bySession(untouched).needs, 'Red or blue?')
+  assert.equal(bySession(chained).continuedIn?.sessionId, secondCopy)
+
+  // Resume on a job attaches to it. `--resume` would start yet another copy.
+  assert.equal(buildResumeCommand(bySession(blocked)), `cd '/tmp/demo' && claude attach 'eeeeeeee'`)
+  assert.match(buildResumeCommand(bySession(copy)), new RegExp(` && claude --resume '${copy}'$`))
 } finally {
   for (const c of children) c.kill('SIGKILL')
   rmSync(home, { recursive: true, force: true })

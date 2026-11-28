@@ -162,6 +162,13 @@ try {
     encoding: 'utf8',
   })
   assert.equal(out, `${odd}|--resume 1234-abcd`)
+  // A background job is attached to there: `--resume` would start a copy.
+  const job = { ...s, kind: 'background', jobId: 'abcd1234' } as BoardSession
+  const attached = execFileSync('/bin/sh', ['-c', buildRemoteResumeCommand(job, 'devbox', join(bin, 'claude'))], {
+    env: { PATH: `${bin}:/usr/bin:/bin` },
+    encoding: 'utf8',
+  })
+  assert.equal(attached, `${odd}|attach abcd1234`)
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

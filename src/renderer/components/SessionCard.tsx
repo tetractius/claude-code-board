@@ -129,7 +129,10 @@ function SessionCard({
               ? 'Running. Claude no longer publishes idle/busy/waiting for ' +
                 'interactive sessions, so the board can tell it is alive but not ' +
                 'what it is doing.'
-              : undefined
+              : s.status === 'continued'
+                ? `Claude still lists this background job as ${s.jobState ?? 'open'}, ` +
+                  'but its conversation has carried on in a copy since.'
+                : undefined
           }
         />
         <span
@@ -263,6 +266,18 @@ function SessionCard({
       {focusError && <p className="text-[11px] text-artery">{focusError}</p>}
 
       {s.detail && <p className="line-clamp-2 text-[12px] text-ash italic">{s.detail}</p>}
+
+      {/*
+        The job Claude still lists beside the copy you are using, under the
+        same name: say which card is the live one, and that this one can go.
+      */}
+      {s.continuedIn && (
+        <p className="text-[11px] text-ash" title={s.continuedIn.sessionId}>
+          Continued in <span className="text-bone">{s.continuedIn.title}</span> (
+          {shortId(s.continuedIn.sessionId)}). Claude still lists this job
+          {s.jobState ? ` as ${s.jobState}` : ''}; Delete removes it.
+        </p>
+      )}
 
       {s.needs && (
         <div className="rounded border border-artery/40 bg-artery/10 px-2 py-1.5">
@@ -406,6 +421,9 @@ export default memo(SessionCard, (a, b) => {
     x.kind === y.kind &&
     x.where.label === y.where.label &&
     x.isFork === y.isFork &&
+    x.forkParentSessionId === y.forkParentSessionId &&
+    x.continuedIn?.sessionId === y.continuedIn?.sessionId &&
+    x.continuedIn?.title === y.continuedIn?.title &&
     x.children === y.children &&
     x.needsRestart === y.needsRestart &&
     x.suspended === y.suspended &&

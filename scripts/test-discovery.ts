@@ -73,6 +73,8 @@ const after = [card('a', 'idle'), card('b', 'waiting'), card('c', 'done')]
 assert.deepEqual(keys(newlyFinished(snapshot(running), after)), ['a', 'c'])
 assert.deepEqual(newlyFinished(snapshot(after), after), [])
 assert.deepEqual(newlyFinished(null, after), [])
+// A job marked continued - carried on in a copy - did not finish anything.
+assert.deepEqual(newlyFinished(snapshot([card('j', 'working')]), [card('j', 'continued')]), [])
 
 // A finish is announced only after 10s of quiet; a blip back to busy cancels it.
 const pending = new Map<string, number>()
