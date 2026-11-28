@@ -38,6 +38,13 @@ export interface TranscriptMeta {
   contextTokens?: number
   /** The model that wrote that reply, which says how big its window is. */
   contextModel?: string
+  /**
+   * The session this conversation was copied from, when it is a copy: one made
+   * with `--fork-session`, or the one Claude starts by itself when `--resume`
+   * finds the conversation already running in the background. From the last
+   * fork in its `derived-from` record.
+   */
+  copyOf?: string
 }
 
 const TAIL_BYTES = 512 * 1024
@@ -172,6 +179,36 @@ function lastContext(blob: string): { tokens: number; model?: string } | undefin
 }
 
 /**
+ * The session a copy was made from, from the last `derived-from` record:
+ *
+ *   {"type":"derived-from","sessions":[{"id":"<original>","via":"fork"}, …]}
+ *
+ * The list is the whole lineage, copies of copies included, so the last fork
+ * in it is the one this copy came from.
+ */
+function copiedFrom(blob: string): string | undefined {
+  const marker = '"type":"derived-from"'
+  let at = blob.lastIndexOf(marker)
+  while (at >= 0) {
+    const start = blob.lastIndexOf('\n', at) + 1
+    const end = blob.indexOf('\n', at)
+    try {
+      const sessions = JSON.parse(end === -1 ? blob.slice(start) : blob.slice(start, end)).sessions
+      if (Array.isArray(sessions)) {
+        const forks = sessions.filter(
+          (x) => typeof x?.id === 'string' && typeof x.via === 'string' && /fork$/.test(x.via),
+        )
+        return forks.at(-1)?.id
+      }
+    } catch {
+      // A truncated first line in the window; keep walking backwards.
+    }
+    at = blob.lastIndexOf(marker, at - 1)
+  }
+  return undefined
+}
+
+/**
  * Pull `field` out of the first record in the blob that carries it.
  * Used on the head of a file, where the opening records are.
  */
@@ -249,6 +286,7 @@ export async function readTranscriptMeta(
   const context = lastContext(tail)
   meta.contextTokens = context?.tokens
   meta.contextModel = context?.model
+  meta.copyOf = copiedFrom(tail)
 
   // Both title records are rewritten as a session runs, so the tail almost
   // always holds them - measured here, the last custom-title sits within 40KB
@@ -261,6 +299,7 @@ export async function readTranscriptMeta(
     meta.lastPrompt ??= lastRecord(whole, 'last-prompt', 'lastPrompt')
     meta.lastMessageAt ??= lastMessageAt(whole)
     if (opts.wantCwd) meta.cwd = firstCwd(whole)
+    meta.copyOf ??= copiedFrom(whole)
     meta.entrypoint = firstField(whole, 'entrypoint')
     meta.command = firstCommand(whole)
   } else {
@@ -270,6 +309,8 @@ export async function readTranscriptMeta(
     meta.entrypoint = firstField(head, 'entrypoint')
     meta.command = firstCommand(head)
     if (opts.wantCwd) meta.cwd = firstCwd(head)
+    // Written among the opening records, and again only at a compaction.
+    meta.copyOf ??= copiedFrom(head)
   }
 
   cache.set(path, meta)

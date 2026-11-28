@@ -58,6 +58,25 @@ try {
   // Nothing to measure yet.
   assert.equal(await contextOf(user), undefined)
   assert.equal(await contextOf(reply(usage(0, 0, 0))), undefined)
+
+  /*
+   * Not ctx, but read from the same records: which conversation a copy was
+   * made from, so a background job left behind by one can be told apart. The
+   * last fork in the lineage is the copy's own; `launch` is not a copy.
+   */
+  const lineage = (...sessions: object[]) => ({ type: 'derived-from', v: 1, sessions })
+  const launched = { type: 'claude_code_session', id: 'parent', via: 'launch' }
+  const fork = (id: string) => ({ type: 'claude_code_session', id, via: 'fork' })
+  assert.equal((await metaOf(lineage(launched, fork('a'), fork('b')), user))?.copyOf, 'b')
+  assert.equal((await metaOf(lineage(launched), user))?.copyOf, undefined)
+  // Among the opening records, and a long conversation past the tail window.
+  const filler = { type: 'user', message: { content: 'x'.repeat(1000) } }
+  const long = await metaOf(
+    lineage(fork('a')),
+    ...Array.from({ length: 700 }, () => filler),
+    { type: 'custom-title', customTitle: 'long' },
+  )
+  assert.equal(long?.copyOf, 'a')
 } finally {
   rmSync(dir, { recursive: true })
 }

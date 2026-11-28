@@ -47,7 +47,10 @@ export function newlyFinished(
       RUNNING.has(before) &&
       !RUNNING.has(s.status) &&
       !NEEDS_ATTENTION.has(s.status) &&
-      s.status !== 'exited'
+      // Neither finished a turn: one has no process left, the other was
+      // carried on in a copy.
+      s.status !== 'exited' &&
+      s.status !== 'continued'
     )
   })
 }

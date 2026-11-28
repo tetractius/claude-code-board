@@ -243,6 +243,27 @@ run ends, but if you have attached and are prompting it again the session is
 plainly not finished — calling it done both mislabels it and hides it behind
 the "finished" toggle. The run's own outcome stays visible as a `job done` chip.
 
+### Background jobs carried on in a copy
+
+`claude --resume` on a background job's conversation does not open the job.
+It refuses, saying the session is running in the background, or — from a
+terminal, or when it cannot reach Claude's daemon — it starts a copy of the
+conversation under a new id. Stopping the daemon (`claude daemon stop`, or
+the service it runs as) also ends every background worker, so a job left
+blocked that way is one restart away from such a copy.
+
+Claude still lists the original job, as blocked, and up to 0.2.2 the board
+showed it that way: a card asking for you beside the copy you were using, under
+the same name. A copy's transcript names the conversation it came from (a
+`derived-from` record, `via: "fork"`). So when a copy has been used since the
+job last changed, the job's card reads **continued**, says which copy it
+carried on in, and sits under finished, where Delete removes it. A copy of a
+copy counts. Answering the job itself through `claude attach` makes it current
+again.
+
+Resume on a background job now gives `claude attach <id>`, which opens the job
+itself, so the board no longer starts these copies.
+
 ### Headless runs
 
 A session started by `claude -p` — a script or a cron job that printed its
@@ -355,7 +376,7 @@ says which one applies.
 | On a remote card | Does |
 | --- | --- |
 | `↗ pts/3` | Brings the local iTerm or Terminal tab that is ssh'd into that session to the front. The exact match uses the SSH connection's client port, on Linux hosts. Otherwise it uses the only local tab connected to that host. If neither works, it does nothing. |
-| Open | A new iTerm window running `ssh -t devbox 'cd … && claude --resume …'`. |
+| Open | A new iTerm window running `ssh -t devbox 'cd … && claude --resume …'` (`claude attach <id>` for a background job). |
 | Resume / `▾` | The same command, to copy or to open. |
 | Stop | Works: the identity check and the signal both run on the host. |
 | Delete, selecting for bulk delete | The same scripts as for a local session, each wrapped in `ssh -T devbox sh -s <<'ON_REMOTE'` so it runs on the host. See [Deleting](#deleting). |

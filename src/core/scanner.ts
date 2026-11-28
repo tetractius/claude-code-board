@@ -112,6 +112,8 @@ async function buildSession(
     /** Version of the installed binary, for the restart-needed check. */
     installed: string
     contextWindow: number
+    /** Filled in: when each background job's own state last changed, by card key. */
+    jobChangedAt: Map<string, number>
   },
 ): Promise<BoardSession> {
   const sessionId = entry.sessionId ?? ''
@@ -203,8 +205,13 @@ async function buildSession(
     !!ctx.installed &&
     compareVersions(version, ctx.installed) < 0
 
+  const key = `${entry.kind ?? 'interactive'}:${entry.id ?? pid ?? sessionId}`
+  const changedAt = toMs(job?.updatedAt)
+  if (entry.kind === 'background' && changedAt) ctx.jobChangedAt.set(key, changedAt)
+  const forkParent = job?.forkParentSessionId || meta?.copyOf
+
   return {
-    key: `${entry.kind ?? 'interactive'}:${entry.id ?? pid ?? sessionId}`,
+    key,
     sessionId,
     resumeSessionId: job?.resumeSessionId || sessionId,
     jobId: entry.id,
@@ -218,8 +225,8 @@ async function buildSession(
     command: meta?.command,
     title,
     nameSource: registry?.nameSource ?? job?.nameSource,
-    isFork: rawName.includes(FORK_MARK) || !!job?.forkParentSessionId,
-    forkParentSessionId: job?.forkParentSessionId,
+    isFork: rawName.includes(FORK_MARK) || !!forkParent,
+    forkParentSessionId: forkParent,
     status,
     // Preserved separately: the job's own last outcome is still worth showing
     // even when the attached terminal's live status is what the badge reports.
@@ -229,7 +236,8 @@ async function buildSession(
       hook?.waitingFor ?? entry.waitingFor ?? registry?.waitingFor ?? attached?.waitingFor,
     live,
     suspended: live && isSuspended(proc),
-    resumable: !!transcriptPath,
+    // `claude attach` opens a background job, transcript or not.
+    resumable: !!transcriptPath || (entry.kind === 'background' && !!entry.id),
     ...contextUsage(meta?.contextTokens, contextWindowOf(meta?.contextModel, ctx.contextWindow)),
     startedAt: entry.startedAt ?? 0,
     lastActivity: Math.max(activity.at, hook?.at ?? 0),
@@ -282,7 +290,8 @@ async function recoverFinished(
       command: meta.command,
       // Same order as a live session: the rename outlives the process.
       title: stripFork(meta.customTitle ?? '') || meta.aiTitle || basename(cwd) || 'untitled',
-      isFork: false,
+      isFork: !!meta.copyOf,
+      forkParentSessionId: meta.copyOf,
       status: 'exited',
       live: false,
       suspended: false,
@@ -297,6 +306,62 @@ async function recoverFinished(
     })
   }
   return out
+}
+
+/**
+ * A background job whose conversation has carried on in a copy since the job
+ * last changed. Claude still lists the job as blocked (or working), so it sat
+ * on the board as needing you, beside the copy you are actually using under
+ * the same name.
+ *
+ * Such a copy is what Claude makes by itself when `claude --resume` finds the
+ * conversation running in the background, or cannot tell whether it is - with
+ * its daemon stopped, say, which also ends every background worker. Copies of
+ * copies count, and only a copy used after the job last changed: an answer
+ * given to the job itself, through `claude attach`, makes it current again.
+ *
+ * A job that is still working, with its worker alive, is left alone. It is
+ * doing something, whatever was copied from it.
+ */
+export function markContinued(sessions: BoardSession[], jobChangedAt: Map<string, number>): void {
+  const copies = new Map<string, BoardSession[]>()
+  for (const s of sessions) {
+    if (!s.forkParentSessionId) continue
+    const list = copies.get(s.forkParentSessionId) ?? []
+    list.push(s)
+    copies.set(s.forkParentSessionId, list)
+  }
+  if (copies.size === 0) return
+
+  for (const job of sessions) {
+    if (job.kind !== 'background' || TERMINAL_STATUS.has(job.status)) continue
+    if (job.live && !NEEDS_ATTENTION.has(job.status)) continue
+    const since = jobChangedAt.get(job.key)
+    if (!since) continue
+
+    // Every copy descended from the job, newest use first.
+    const seen = new Set<string>()
+    const queue = [job.sessionId, job.resumeSessionId].filter(Boolean)
+    let latest: BoardSession | undefined
+    while (queue.length) {
+      const id = queue.shift()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      for (const copy of copies.get(id) ?? []) {
+        if (copy.key === job.key) continue
+        queue.push(copy.sessionId)
+        if (copy.lastActivity > since && copy.lastActivity > (latest?.lastActivity ?? 0)) latest = copy
+      }
+    }
+    if (!latest) continue
+
+    job.status = 'continued'
+    job.continuedIn = { sessionId: latest.sessionId, title: latest.title }
+    // What it was asking has been seen: the copy was used after it asked.
+    job.needs = undefined
+    job.waitingFor = undefined
+    job.needsRestart = false
+  }
 }
 
 /**
@@ -424,6 +489,7 @@ export async function scan(opts: ScanOptions = {}): Promise<ScanResult> {
     liveSessionIds.add(d.sessionId)
   }
 
+  const jobChangedAt = new Map<string, number>()
   const sessions = await Promise.all(
     entries.map((entry) =>
       buildSession(entry, {
@@ -434,6 +500,7 @@ export async function scan(opts: ScanOptions = {}): Promise<ScanResult> {
         ttyTitles,
         installed: bin.semver,
         contextWindow,
+        jobChangedAt,
       }),
     ),
   )
@@ -449,6 +516,7 @@ export async function scan(opts: ScanOptions = {}): Promise<ScanResult> {
     ...liveSessionIds,
   ])
   sessions.push(...(await recoverFinished(transcripts, seen, history, contextWindow)))
+  markContinued(sessions, jobChangedAt)
 
   sessions.sort((a, b) => rank(a) - rank(b) || b.lastActivity - a.lastActivity)
 

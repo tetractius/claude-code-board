@@ -109,22 +109,36 @@ export default function App() {
   }, [])
 
   const onResume = useCallback((s: BoardSession) => {
+    // A background job is attached to, not resumed: the same session opens,
+    // rather than a second Claude on its conversation (see buildResumeCommand).
+    const attach = s.kind === 'background' && !!s.jobId
     void api.resumeCommand(s).then((cmd) =>
       setCommand({
         kind: 'resume',
         title: `Resume · ${s.title}`,
         blocks: [
           {
-            title: s.host ? `Resume this session on ${s.host}` : 'Resume this session',
+            title: attach
+              ? `Open this background session${s.host ? ` on ${s.host}` : ''}`
+              : s.host
+                ? `Resume this session on ${s.host}`
+                : 'Resume this session',
             note:
               [
                 s.live &&
+                  !attach &&
                   `Still running${s.where.type === 'tty' ? ` on ${s.where.label}` : ''}: ` +
                     'this starts a second Claude on the same conversation. Quit that one ' +
                     'first, or switch to its terminal instead.',
+                s.continuedIn &&
+                  `Its conversation carried on in “${s.continuedIn.title}” ` +
+                    `(${s.continuedIn.sessionId.slice(0, 8)}). This opens the job as it was left.`,
                 s.needsRestart &&
-                  `Running ${s.version}. Resuming starts a new process on the installed ` +
-                    'build, which is what "Restart to update" is asking for.',
+                  (attach
+                    ? `Running ${s.version}. \`claude respawn ${s.jobId}\` restarts it on the ` +
+                      'installed build, which is what "Restart to update" is asking for.'
+                    : `Running ${s.version}. Resuming starts a new process on the installed ` +
+                      'build, which is what "Restart to update" is asking for.'),
               ]
                 .filter(Boolean)
                 .join(' ') || undefined,

@@ -9,7 +9,8 @@ export type Kind = 'interactive' | 'background'
  * Live sessions report `status` (idle/busy/waiting); background jobs report
  * `state` (working/blocked/done/failed/stopped). Claude Desktop sessions
  * publish no status heartbeat at all, hence `unknown`. `exited` is ours: a
- * transcript on disk with no process behind it.
+ * transcript on disk with no process behind it. So is `continued`: a
+ * background job whose conversation has since carried on in a copy of it.
  */
 export type Status =
   | 'busy'
@@ -22,6 +23,7 @@ export type Status =
   | 'failed'
   | 'stopped'
   | 'exited'
+  | 'continued'
   | 'unknown'
 
 /**
@@ -68,6 +70,12 @@ export interface BoardSession {
   status: Status
   /** A background job's own last outcome, kept even when `status` is live. */
   jobState?: string
+  /**
+   * The copy this background job's conversation carried on in, after the job
+   * last changed. Claude still lists the job, as blocked or working, but it is
+   * the copy that is in use - so the job is shown as `continued`.
+   */
+  continuedIn?: { sessionId: string; title: string }
   /** The job created its own git worktree, which a plain `rm` would strand. */
   isolated?: boolean
   /**
@@ -208,4 +216,5 @@ export const TERMINAL_STATUS: ReadonlySet<Status> = new Set<Status>([
   'failed',
   'stopped',
   'exited',
+  'continued',
 ])

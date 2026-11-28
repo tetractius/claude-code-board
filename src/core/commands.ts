@@ -4,9 +4,24 @@ import { shellQuote } from './util.ts'
 import { isValidHost } from './hostname.ts'
 import type { BoardSession } from './types.ts'
 
+/**
+ * How to open a session again, after the `claude` to run it with.
+ *
+ * A background job is opened with `claude attach`. `claude --resume` on its
+ * conversation either refuses, saying the session is running in the
+ * background, or - from a terminal, or when it cannot reach Claude's daemon -
+ * starts a copy of it under a new id, which left the job behind on the board,
+ * still blocked, beside a second card with the same name.
+ */
+function reopenArgs(s: BoardSession): string {
+  return s.kind === 'background' && s.jobId
+    ? `attach ${shellQuote(s.jobId)}`
+    : `--resume ${shellQuote(s.resumeSessionId)}`
+}
+
 /** The command to drop back into a session, ready to paste into any shell. */
 export function buildResumeCommand(s: BoardSession): string {
-  return `cd ${shellQuote(s.cwd)} && claude --resume ${s.resumeSessionId}`
+  return `cd ${shellQuote(s.cwd)} && claude ${reopenArgs(s)}`
 }
 
 /**
@@ -21,7 +36,7 @@ export function buildResumeCommand(s: BoardSession): string {
 export function buildRemoteResumeCommand(s: BoardSession, host: string, claudeBin?: string): string {
   // Interpolated unquoted below, so it must be a bare host name and nothing more.
   if (!isValidHost(host)) throw new Error(`Not a host name: ${host}`)
-  const remote = `cd ${shellQuote(s.cwd)} && ${shellQuote(claudeBin || 'claude')} --resume ${shellQuote(s.resumeSessionId)}`
+  const remote = `cd ${shellQuote(s.cwd)} && ${shellQuote(claudeBin || 'claude')} ${reopenArgs(s)}`
   return `ssh -t ${host} ${shellQuote(remote)}`
 }
 

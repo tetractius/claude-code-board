@@ -96,6 +96,12 @@ const STATUS_STYLES: Record<Status, StatusStyle> = {
     urgent: false,
     active: false,
   },
+  continued: {
+    dot: 'bg-shroud',
+    label: 'continued',
+    urgent: false,
+    active: false,
+  },
   unknown: {
     dot: 'bg-shroud',
     label: 'unknown',
