@@ -43,10 +43,16 @@ function stripFork(name: string): string {
  * wrong twice over - it mislabels a session you are using, and it files it
  * under finished, hiding it behind the toggle. So when a terminal is attached
  * and alive, its own live status wins.
+ *
+ * The other way round: a job reopened with `claude attach` and left with
+ * `/exit` keeps its worker, sat at the prompt. `state` says "working" for as
+ * long as the worker lives, but the worker's own `status` says "idle", and
+ * that is the truth - nothing is running and nothing is being spent.
  */
 function deriveStatus(entry: AgentEntry, live: boolean, attached: RegistryEntry | null): Status {
   if (entry.kind === 'background' && entry.state) {
     if (TERMINAL_STATUS.has(entry.state) && attached?.status) return attached.status
+    if (entry.state === 'working' && entry.status === 'idle') return 'idle'
     return entry.state
   }
   if (entry.status) return entry.status

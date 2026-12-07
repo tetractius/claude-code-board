@@ -40,6 +40,7 @@ import {
   buildRemoteResumeCommand,
 } from '../src/core/commands.ts'
 import { splitHost } from '../src/core/hostname.ts'
+import { loginShellPath, mergePath } from '../src/core/shellPath.ts'
 import type { ProcInfo } from '../src/core/ps.ts'
 import type { BoardSession } from '../src/core/types.ts'
 
@@ -134,10 +135,24 @@ assert.match(explainSshFailure('devbox', 'me@devbox: Permission denied (publicke
 assert.match(explainSshFailure('devbox', 'Host key verification failed.', 255), /ssh devbox` once/)
 assert.match(explainSshFailure('devbox', 'ssh: Could not resolve hostname devbox: nodename nor servname', 255), /unknown host name/)
 assert.equal(explainSshFailure('devbox', '', 1), 'devbox: ssh exited with code 1')
+assert.equal(
+  explainSshFailure(
+    'lb',
+    'Using environment: oregon\n❌ Device not configured (os error 6)\nConnection closed by UNKNOWN port 65535\n',
+    255,
+  ),
+  'lb: the ProxyCommand for it in ~/.ssh/config gave up before connecting: ❌ Device not configured (os error 6)',
+)
 assert.match(
   explainSshFailure('winbox', "'sh' is not recognized as an internal or external command,", 1),
   /Windows host/,
 )
+
+// --- The login shell's PATH goes first, nothing twice, the inherited one kept.
+assert.equal(mergePath('/opt/homebrew/bin:/usr/bin', '/usr/bin:/bin', ['/usr/local/bin', '/bin']), '/opt/homebrew/bin:/usr/bin:/bin:/usr/local/bin')
+assert.equal(mergePath('', undefined, '/usr/bin'), '/usr/bin')
+assert.match(await loginShellPath('/bin/sh'), /\/usr\/bin/)
+assert.equal(await loginShellPath('/nonexistent/shell'), '')
 
 // --- The resume command survives two rounds of shell parsing: the local
 // shell runs ssh, and the remote login shell runs what ssh hands it.
@@ -149,26 +164,27 @@ try {
   mkdirSync(bin)
   // `ssh -t devbox <cmd>` becomes `sh -c <cmd>`, run here.
   writeFileSync(join(bin, 'ssh'), '#!/bin/sh\nshift 2\nexec /bin/sh -c "$1"\n')
-  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nprintf "%s|%s" "$PWD" "$*"\n')
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nprintf "%s|%s|%s" "$PWD" "$*" "$FROM_PROFILE"\n')
+  // The remote's login shell, which is where a provider's variables come from.
+  writeFileSync(join(bin, 'login-shell'), '#!/bin/sh\nexport FROM_PROFILE=gateway\nshift\nexec /bin/sh -c "$1"\n')
   chmodSync(join(bin, 'ssh'), 0o755)
   chmodSync(join(bin, 'claude'), 0o755)
+  chmodSync(join(bin, 'login-shell'), 0o755)
+  const remoteEnv = { PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, 'login-shell') }
   const s = { cwd: odd, resumeSessionId: '1234-abcd' } as BoardSession
   assert.match(buildRemoteResumeCommand(s, 'me@devbox'), /^ssh -t me@devbox '/)
   assert.throws(() => buildRemoteResumeCommand(s, 'devbox; rm -rf ~'), /Not a host name/)
   const cmd = buildRemoteResumeCommand(s, 'devbox', join(bin, 'claude'))
   assert.match(cmd, /^ssh -t devbox '/)
-  const out = execFileSync('/bin/sh', ['-c', cmd], {
-    env: { PATH: `${bin}:/usr/bin:/bin` },
-    encoding: 'utf8',
-  })
-  assert.equal(out, `${odd}|--resume 1234-abcd`)
+  const out = execFileSync('/bin/sh', ['-c', cmd], { env: remoteEnv, encoding: 'utf8' })
+  assert.equal(out, `${odd}|--resume 1234-abcd|gateway`)
   // A background job is attached to there: `--resume` would start a copy.
   const job = { ...s, kind: 'background', jobId: 'abcd1234' } as BoardSession
   const attached = execFileSync('/bin/sh', ['-c', buildRemoteResumeCommand(job, 'devbox', join(bin, 'claude'))], {
-    env: { PATH: `${bin}:/usr/bin:/bin` },
+    env: remoteEnv,
     encoding: 'utf8',
   })
-  assert.equal(attached, `${odd}|attach abcd1234`)
+  assert.equal(attached, `${odd}|attach abcd1234|gateway`)
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

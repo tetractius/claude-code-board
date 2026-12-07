@@ -29,14 +29,21 @@ export function buildResumeCommand(s: BoardSession): string {
  * resume it in its own directory. The remote command is one quoted argument,
  * which the remote login shell runs.
  *
- * `claudeBin` is the binary the remote scan found. A non-interactive ssh
- * command does not read the profile that usually puts ~/.local/bin on PATH,
- * so a bare `claude` would often not be found there.
+ * It runs in an interactive login shell, as `ssh host` gives you. A command
+ * ssh runs itself gets a shell that reads no profile, and a ~/.bashrc that
+ * returns early when not interactive, which is where a provider's variables
+ * (CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_BASE_URL) usually are. Without them a
+ * background job crashes on attach with "No LLM gateway", and is left failed.
+ * `"$SHELL"` reads the same in sh, bash, zsh and fish, whichever runs it.
+ *
+ * `claudeBin` is the binary the remote scan found, in case the profile does
+ * not put it on PATH either.
  */
 export function buildRemoteResumeCommand(s: BoardSession, host: string, claudeBin?: string): string {
   // Interpolated unquoted below, so it must be a bare host name and nothing more.
   if (!isValidHost(host)) throw new Error(`Not a host name: ${host}`)
-  const remote = `cd ${shellQuote(s.cwd)} && ${shellQuote(claudeBin || 'claude')} ${reopenArgs(s)}`
+  const reopen = `cd ${shellQuote(s.cwd)} && ${shellQuote(claudeBin || 'claude')} ${reopenArgs(s)}`
+  const remote = `exec "$SHELL" -ilc ${shellQuote(reopen)}`
   return `ssh -t ${host} ${shellQuote(remote)}`
 }
 

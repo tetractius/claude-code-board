@@ -142,6 +142,19 @@ export function explainSshFailure(host: string, stderr: string, code: number | n
   if (/Could not resolve hostname/i.test(stderr)) {
     return `${host}: unknown host name. Check the spelling, or add it to ~/.ssh/config.`
   }
+  // What ssh says when a ProxyCommand exits before the connection is up; the
+  // command's own complaint is the line before.
+  if (/Connection closed by UNKNOWN port 65535/i.test(stderr)) {
+    const why = stderr
+      .trim()
+      .split('\n')
+      .filter((line) => line.trim() && !/UNKNOWN port 65535/i.test(line))
+      .pop()
+    return (
+      `${host}: the ProxyCommand for it in ~/.ssh/config gave up before connecting` +
+      (why ? `: ${why.trim()}` : '.')
+    )
+  }
   // cmd.exe or PowerShell answering for `sh`: a Windows host.
   if (/is not recognized as (an internal or external command|the name of a cmdlet)/i.test(stderr)) {
     return `${host}: this looks like a Windows host. The board supports Linux and macOS hosts (WSL counts as Linux).`
