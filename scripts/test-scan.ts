@@ -85,6 +85,8 @@ try {
   const fresh = standIn() // never got a prompt: no transcript
   const parked = standIn() // Ctrl+Z
   const job = standIn() // a background job
+  const reopened = standIn() // a job attached to, then left with /exit
+  const running = standIn() // a job mid-turn
   process.kill(parked, 'SIGSTOP')
 
   transcript(sid(1), 100_000)
@@ -109,6 +111,9 @@ try {
       entry(fresh, 2, { status: 'waiting', waitingFor: 'input' }),
       entry(parked, 3),
       entry(job, 4, { kind: 'background', id: 'abcd1234', state: 'done' }),
+      // As 2.1.337 lists it: the worker lives on, sat at its prompt.
+      entry(reopened, 7, { kind: 'background', id: 'bcde2345', state: 'working' }),
+      entry(running, 8, { kind: 'background', id: 'cdef3456', state: 'working', status: 'busy' }),
     ]),
   )
   await new Promise((r) => setTimeout(r, 200))
@@ -145,6 +150,9 @@ try {
   // A background job keeps its job state; a turn ending says less than that.
   assert.equal(card(4).status, 'done')
   assert.equal(card(4).kind, 'background')
+  // "working" with a worker that says it is idle: idle, not working.
+  assert.equal(card(7).status, 'idle')
+  assert.equal(card(8).status, 'working')
 
   // Nothing running behind it: exited, and resumable from its transcript.
   assert.equal(card(5).status, 'exited')
