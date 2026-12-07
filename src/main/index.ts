@@ -14,6 +14,7 @@ import { focusRemoteSession } from '../core/sshTerminal.ts'
 import { openInTerminal, focusTty } from '../core/terminal.ts'
 import { stopSession } from '../core/stop.ts'
 import { resetClaudeBin } from '../core/claudeCli.ts'
+import { adoptLoginShellPath } from '../core/shellPath.ts'
 import {
   attentionSummary,
   newlyFinished,
@@ -404,9 +405,13 @@ void app.whenReady().then(async () => {
     }
   }
 
+  // Before anything is spawned: launched from the Dock, the board has
+  // launchd's bare PATH, which ssh would hand to every ProxyCommand.
+  const pathReady = adoptLoginShellPath()
   registerIpc()
   setConfiguredHosts((await loadConfig()).remoteHosts)
   createWindow()
+  await pathReady
   // Local files changing say nothing about a remote host, which is polled.
   stopWatching = watchClaudeState(() => void pushScan(''))
   await startPolling()
