@@ -18,7 +18,8 @@ board release expects:
 
 | Board | Claude Code | Status reporting |
 | --- | --- | --- |
-| **0.2.3** | **2.1.332** (built and tested against) | as 0.2.2; a tab per host, each kept connected; a background job carried on in a copy shows as continued, and Resume on a background job attaches to it |
+| **0.2.4** | **2.1.337** (built and tested against) | as 0.2.3; a host behind a ProxyCommand that needs tools off launchd's PATH connects when the board is opened from the Dock, Resume on a remote host runs in a login shell so the host's gateway variables are set, and a background job sat at its prompt shows as idle |
+| 0.2.3 | 2.1.332 | as 0.2.2; a tab per host, each kept connected; a background job carried on in a copy shows as continued, and Resume on a background job attaches to it. **A host whose ProxyCommand needs `/usr/local/bin` or `/opt/homebrew/bin` fails with "Connection closed by UNKNOWN port 65535" when the board is opened from the Dock; Resume on a remote background job can leave it failed with "No LLM gateway"** |
 | 0.2.2 | 2.1.329 | as 0.2.1; ctx % measured against each model's own window; delete on remote hosts. **A background job carried on in a copy stays blocked beside it, and Resume on a background job starts such a copy**; every host switch reconnects from scratch |
 | 0.2.1 | 2.1.328 | as 0.2.0, but a note no longer shows as empty when the board starts. **ctx % reads 80–99% for current (1M) models from 160k tokens up**, and on 2.1.28x–2.1.327 a live card can show an older session's title and ctx |
 | 0.2.0 | 2.1.328 | full `idle` / `busy` / `waiting` again — 2.1.328 writes `~/.claude/sessions/<pid>.json` once more; remote hosts over SSH. **A note can show as empty at launch, and typing into it overwrites it** |
