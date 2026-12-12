@@ -363,6 +363,23 @@ ssh-copy-id devbox      # copies your public key there, and accepts its host key
 ssh devbox true         # must work without a password prompt
 ```
 
+If `ssh devbox true` works in a terminal, it works in the board too, however the
+board was opened. Two things differ for an app opened from the Dock, and the
+board covers both:
+
+- **PATH.** launchd gives an app a bare PATH, and ssh hands it to any
+  ProxyCommand, whose helpers often live in `/usr/local/bin` or
+  `/opt/homebrew/bin`. The board takes PATH from your login shell first, and no
+  ssh starts before it has.
+- **Local Network privacy** (macOS 15 and later). An app needs permission to
+  reach a private address — `10.x`, `192.168.x`, or a ZeroTier or Tailscale
+  interface — and anything it starts is judged as the app. macOS never offered
+  the board that permission, so such a host failed with "No route to host" up
+  to 0.2.4. Since 0.2.5 the board starts ssh through a small helper,
+  `claude-board-disclaim` inside the app (`native/disclaim.c`). It makes ssh
+  responsible for itself, the way the Claude desktop app starts its ssh, so no
+  permission is needed, and an update cannot take it away.
+
 The board does not reimplement its scanner as shell commands. It uploads the
 same scanner, bundled into one file, to `~/.claude-board/remote/` on the host,
 and uploads it again only when the board changes. The scanner runs over a

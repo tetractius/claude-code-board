@@ -85,6 +85,17 @@ hosts and run there with **their** Node, which may be as old as 18. So:
 - The remote never says which host it is. Main tags every remote scan
   (`tagRemote`), so a card's `host` always comes from the board's own Settings.
 
+Start ssh only through `spawnSsh` in `src/core/remote.ts`, and from main only
+after `adoptLoginShellPath()` (`src/main/hosts.ts` does both). On macOS main
+points `spawnSsh` at `claude-board-disclaim` (`native/disclaim.c`, built by
+`npm run build:native` into `out/native`, packaged into `Contents/MacOS`). It
+makes ssh its own responsible process: started directly, ssh is judged as the
+board by Local Network privacy, and a host on a private address fails with "No
+route to host". The board is signed ad hoc, so macOS would treat every build as
+a new app to allow, and in practice never offered to allow it at all. Test with
+`release/mac-*/…app` opened through `open`, not a build run from a terminal: a
+terminal's own permission and PATH hide both problems.
+
 A host without Node gets the board's own, pinned in `src/core/remoteNode.ts`
 (`NODE_RELEASE`). To move to a newer Node, change `version` and all four
 `sha256` values together, copying them from that release's

@@ -26,6 +26,26 @@ export const MARK = '@@board '
 
 export { isValidHost }
 
+/**
+ * A program every ssh is started through, or none. On macOS the board sets
+ * it to its `claude-board-disclaim` helper (native/disclaim.c), so ssh is
+ * judged on its own by macOS's local network privacy rather than as the
+ * board, which macOS never offered to allow: a host on a private address
+ * failed with "No route to host" while plain `ssh` reached it.
+ */
+let sshLauncher: string | undefined
+
+export function setSshLauncher(path: string | undefined): void {
+  sshLauncher = path
+}
+
+/** Start ssh, through the launcher when there is one. */
+function spawnSsh(sshBin: string, args: string[]): ChildProcessWithoutNullStreams {
+  return sshLauncher
+    ? spawn(sshLauncher, [sshBin, ...args], { stdio: 'pipe' })
+    : spawn(sshBin, args, { stdio: 'pipe' })
+}
+
 const SSH_OPTIONS = [
   '-T',
   '-o',
@@ -263,7 +283,7 @@ export class RemoteHost {
 
   private open(): Promise<RemoteHello> {
     const { script, sshBin = 'ssh', connectTimeoutMs = 45_000 } = this.opts
-    const child = spawn(sshBin, [...SSH_OPTIONS, '--', this.host, 'sh', '-s'], { stdio: 'pipe' })
+    const child = spawnSsh(sshBin, [...SSH_OPTIONS, '--', this.host, 'sh', '-s'])
     this.child = child
     // A write after the remote has gone surfaces as an EPIPE here; the exit
     // handler below is what reports it.
@@ -363,7 +383,7 @@ export function runScript(
   if (!isValidHost(destination)) return Promise.reject(new Error(`Not a host name: ${destination}`))
   const { sshBin = 'ssh', timeoutMs = 60_000, onMessage, holdStdin = false } = opts
   return new Promise((resolve, reject) => {
-    const child = spawn(sshBin, [...SSH_OPTIONS, '--', destination, 'sh', '-s'], { stdio: 'pipe' })
+    const child = spawnSsh(sshBin, [...SSH_OPTIONS, '--', destination, 'sh', '-s'])
     child.stdin.on('error', () => {})
     const messages: Record<string, unknown>[] = []
     let stderr = ''
