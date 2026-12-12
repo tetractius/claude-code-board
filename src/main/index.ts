@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Notification, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scan } from '../core/scanner.ts'
@@ -15,6 +16,7 @@ import { openInTerminal, focusTty } from '../core/terminal.ts'
 import { stopSession } from '../core/stop.ts'
 import { resetClaudeBin } from '../core/claudeCli.ts'
 import { adoptLoginShellPath } from '../core/shellPath.ts'
+import { setSshLauncher } from '../core/remote.ts'
 import {
   attentionSummary,
   newlyFinished,
@@ -49,6 +51,23 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
  * running from source, where the host binary is Electron's own.
  */
 app.setName('Claude Code Board')
+
+/**
+ * The helper every ssh is started through on macOS, so that macOS's local
+ * network privacy judges ssh on its own and not as the board (see
+ * native/disclaim.c). Packaged, it sits next to the app's executable; from
+ * source, `npm run build` puts it in out/native. Without it ssh still runs,
+ * as before, and a host on a private address can fail with "No route to host".
+ */
+function sshLauncher(): string | undefined {
+  if (process.platform !== 'darwin') return undefined
+  const path = app.isPackaged
+    ? join(dirname(process.execPath), 'claude-board-disclaim')
+    : join(__dirname, '../native/disclaim')
+  if (existsSync(path)) return path
+  console.warn(`[board] ${path} is missing: ssh runs as the board, which macOS may keep off the local network.`)
+  return undefined
+}
 
 /** Bundled next to the built output in production, at the repo root in dev. */
 const ICON_PNG = app.isPackaged
@@ -406,8 +425,10 @@ void app.whenReady().then(async () => {
   }
 
   // Before anything is spawned: launched from the Dock, the board has
-  // launchd's bare PATH, which ssh would hand to every ProxyCommand.
+  // launchd's bare PATH, which ssh would hand to every ProxyCommand. Every
+  // ssh waits for this (main/hosts.ts); the local scan needs none of it.
   const pathReady = adoptLoginShellPath()
+  setSshLauncher(sshLauncher())
   registerIpc()
   setConfiguredHosts((await loadConfig()).remoteHosts)
   createWindow()

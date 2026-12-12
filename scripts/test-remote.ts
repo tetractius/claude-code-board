@@ -2,7 +2,7 @@
 // "remote" side locally, against a throwaway HOME, so the real bootstrap, the
 // real upload and the real bundled scanner are what get exercised.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -19,11 +19,13 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { buildRemote } from './build-remote.mjs'
+import { buildDisclaim } from './build-native.mjs'
 import {
   RemoteError,
   RemoteHost,
   explainSshFailure,
   isValidHost,
+  setSshLauncher,
   tagRemote,
 } from '../src/core/remote.ts'
 import { installNode, nodePlatform, type NodeRelease } from '../src/core/remoteNode.ts'
@@ -427,9 +429,94 @@ exec /bin/sh -c "$*"
 
   assert.throws(() => new RemoteHost('-oProxyCommand=sh', { script }), /Not a host name/)
   assert.equal(existsSync(uploaded), true)
+
+  /*
+   * On macOS every ssh goes through the board's helper, which makes ssh
+   * responsible for itself, so macOS's local network privacy judges ssh and
+   * not the board (native/disclaim.c). The whole connection again, through
+   * the real helper - a stand-in that notes it was used, elsewhere.
+   */
+  const launcher =
+    buildDisclaim(join(bin, 'disclaim')) ??
+    (() => {
+      const path = join(bin, 'launcher')
+      writeFileSync(path, `#!/bin/sh\necho "$*" >> "${join(home, 'launcher.log')}"\nexec "$@"\n`)
+      chmodSync(path, 0o755)
+      return path
+    })()
+  setSshLauncher(launcher)
+  try {
+    const through = new RemoteHost('devbox', { script, sshBin: fakeSsh })
+    const seen = await through.scan({ finishedLimit: 0 })
+    assert.deepEqual(seen.sessions.map((s) => s.sessionId).sort(), [sid(1), sid(2)])
+    if (process.platform === 'darwin') {
+      // The ssh - here exec'd on into the remote scanner - is under the
+      // helper: that is what macOS judges.
+      const table = execFileSync('ps', ['-Ao', 'pid=,ppid=,args='], { encoding: 'utf8' })
+      const rows = new Map(
+        table
+          .split('\n')
+          .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+          .filter((m) => m !== null)
+          .map((m) => [Number(m[1]), { ppid: Number(m[2]), args: m[3] }]),
+      )
+      let at = [...rows].find(([, r]) => r.args.includes(uploaded) && r.args.includes('--serve'))?.[0]
+      const chain: string[] = []
+      while (at && at > 1 && !rows.get(at)!.args.startsWith(launcher)) {
+        chain.push(rows.get(at)!.args)
+        at = rows.get(at)!.ppid
+      }
+      assert.ok(at && at > 1 && at !== process.pid, `ssh runs under the helper: ${chain.join(' <- ')}`)
+    } else {
+      assert.match(readFileSync(join(home, 'launcher.log'), 'utf8'), /fake-ssh .* -- devbox sh -s/)
+    }
+    through.close()
+  } finally {
+    setSshLauncher(undefined)
+  }
 } finally {
   for (const c of children) c.kill('SIGKILL')
   rmSync(home, { recursive: true, force: true })
+}
+
+// --- The helper itself (macOS): to whoever starts it, it is the command it
+// runs - stdio, exit status, PATH search, and a signal passed on.
+if (process.platform === 'darwin') {
+  const dir = mkdtempSync(join(tmpdir(), 'board-disclaim-'))
+  try {
+    const helper = buildDisclaim(join(dir, 'disclaim'))!
+    const run = (args: string[], input = '') => spawnSync(helper, args, { input, encoding: 'utf8' })
+    const echoed = run(['/bin/sh', '-c', 'read x; echo "got $x"; echo oops >&2; exit 7'], 'hi\n')
+    assert.deepEqual([echoed.stdout, echoed.stderr, echoed.status], ['got hi\n', 'oops\n', 7])
+    assert.equal(run(['true']).status, 0, 'found on PATH')
+    const missing = run(['/no/such/command'])
+    assert.equal(missing.status, 127)
+    assert.match(missing.stderr, /no\/such\/command: No such file or directory/)
+    assert.equal(run([]).status, 64)
+
+    // Stopping it stops the command, and it ends the way the command did.
+    const sleeper = spawn(helper, ['/bin/sh', '-c', `echo $$ > ${join(dir, 'pid')}; exec sleep 30`])
+    let inner = 0
+    for (let i = 0; i < 50 && !inner; i++) {
+      await new Promise((r) => setTimeout(r, 50))
+      inner = Number(existsSync(join(dir, 'pid')) && readFileSync(join(dir, 'pid'), 'utf8'))
+    }
+    const ended = new Promise<NodeJS.Signals | null>((r) => sleeper.on('exit', (_c, sig) => r(sig)))
+    sleeper.kill('SIGTERM')
+    assert.equal(await ended, 'SIGTERM')
+    const alive = () => {
+      try {
+        process.kill(inner, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (let i = 0; i < 20 && alive(); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.equal(alive(), false, 'the command was stopped too')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 // --- A host with no Node: the board installs its own, and connects with it.

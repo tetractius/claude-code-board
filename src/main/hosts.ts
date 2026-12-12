@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RemoteError, RemoteHost, isValidHost, tagRemote } from '../core/remote.ts'
 import { NODE_RELEASE, PRIVATE_NODE_DIR, installNode, planNodeInstall } from '../core/remoteNode.ts'
+import { adoptLoginShellPath } from '../core/shellPath.ts'
 import type { ScanResult } from '../core/types.ts'
 
 /**
@@ -60,8 +61,16 @@ export function setConfiguredHosts(hosts: readonly string[]): void {
   if (active && !configured.includes(active)) active = ''
 }
 
+/*
+ * Every ssh waits for the login shell's PATH: ssh hands its PATH to the
+ * host's ProxyCommand, and the bare one launchd gives an app opened from the
+ * Dock lacks the helpers those run. The first scans start as the window
+ * opens, which can be before the shell has answered; without this, a host
+ * behind a ProxyCommand failed its first scan and waited out a retry.
+ */
 async function remoteFor(host: string): Promise<RemoteHost> {
   if (!configured.includes(host)) throw new Error(`${host} is not one of the hosts in Settings.`)
+  await adoptLoginShellPath()
   let remote = remotes.get(host)
   if (!remote) {
     remote = new RemoteHost(host, { script: await loadScript() })
@@ -111,6 +120,7 @@ export interface HostTest {
  */
 export async function testHost(host: string): Promise<HostTest> {
   if (!isValidHost(host)) return { ok: false, text: `Not a host name: ${host}` }
+  await adoptLoginShellPath()
   const remote = new RemoteHost(host, { script: await loadScript() })
   try {
     const hello = await remote.connect()
@@ -145,6 +155,7 @@ export async function testHost(host: string): Promise<HostTest> {
 /** Install the board's own Node on a host; resolves with what was done. */
 export async function installRemoteNode(host: string): Promise<string> {
   if (!isValidHost(host)) throw new Error(`Not a host name: ${host}`)
+  await adoptLoginShellPath()
   const summary = await installNode(host)
   // A connection that failed for want of Node retries with the new one.
   remotes.get(host)?.close()

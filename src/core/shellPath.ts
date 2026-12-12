@@ -42,13 +42,20 @@ export function loginShellPath(shell = process.env.SHELL || '/bin/sh', timeoutMs
   })
 }
 
+let adopted: Promise<void> | undefined
+
 /**
  * Put the login shell's PATH into process.env, ahead of the inherited one.
+ * Asks the shell once: every later call waits on that same answer, so
+ * anything about to start ssh can await it and never run before it lands.
  * Never throws: at worst the board keeps what it was started with, plus the
  * usual install locations.
  */
-export async function adoptLoginShellPath(): Promise<void> {
-  if (process.platform === 'win32') return
-  const shellPath = await loginShellPath()
-  process.env.PATH = mergePath(shellPath, process.env.PATH, fallbackDirs())
+export function adoptLoginShellPath(): Promise<void> {
+  adopted ??= (async () => {
+    if (process.platform === 'win32') return
+    const shellPath = await loginShellPath()
+    process.env.PATH = mergePath(shellPath, process.env.PATH, fallbackDirs())
+  })()
+  return adopted
 }

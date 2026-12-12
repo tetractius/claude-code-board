@@ -8,11 +8,12 @@
   "type": "module",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js && node scripts/brand-dev.mjs",
-    "dev": "npm run build:remote && electron-vite dev",
+    "dev": "npm run build:remote && npm run build:native && electron-vite dev",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "npm run typecheck && electron-vite build && npm run build:remote",
+    "build": "npm run typecheck && electron-vite build && npm run build:remote && npm run build:native",
     "build:remote": "node scripts/build-remote.mjs",
+    "build:native": "node scripts/build-native.mjs",
     "dist": "npm run build && electron-builder",
     "dist:mac": "npm run build && electron-builder --mac --arm64 --publish never && cp scripts/install-macos.sh release/",
     "dist:linux": "scripts/dist-linux.sh",
@@ -48,6 +49,7 @@
     },
     "files": [
       "out/**/*",
+      "!out/native/**",
       "package.json"
     ],
     "mac": {
@@ -69,6 +71,12 @@
         }
       ],
       "icon": "build/icon.icns",
+      "extraFiles": [
+        {
+          "from": "out/native/disclaim",
+          "to": "MacOS/claude-board-disclaim"
+        }
+      ],
       "identity": null,
       "artifactName": "Claude-Code-Board-${version}-mac-${arch}.${ext}"
     },
