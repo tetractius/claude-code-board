@@ -279,6 +279,36 @@ HOME="$REMOTE_HOME" exec /bin/sh -c "$*"
   assert.equal(there(far, 3)[0], false)
   assert.equal(there(local, 3)[0], true)
 
+  // A job whose conversation `claude --resume` reopened under its own id:
+  // the live process names the session, never the job.
+  lay(far, 4)
+  const jobDir = join(far, '.claude/jobs/d0000004')
+  const layJob = () => mkdirSync(jobDir, { recursive: true })
+  mkdirSync(join(far, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(far, '.claude/sessions', `${holder.pid}.json`), JSON.stringify({ sessionId: sid(4) }))
+  const job = (over: Partial<BoardSession> = {}) =>
+    remoteCard(4, { kind: 'background', jobId: 'd0000004', ...over })
+  layJob()
+  // Not known to be carried on: still in use, so refused - transcript and all.
+  assert.match(run(buildDeletePanel(job()).blocks[0].command), /refusing: job \$?d0000004 .*: \d+/)
+  assert.ok(existsSync(jobDir))
+  assert.match(run(buildBulkDeletePanel([job()]).blocks[0].command), new RegExp(`skipped  ${sid(4)}`))
+  // Known to be carried on in it: only the job record goes, guarded or not.
+  const carried = job({ continuedIn: { sessionId: sid(4), title: 'session 4' } })
+  const carriedPanel = buildDeletePanel(carried)
+  assert.ok(carriedPanel.warnings.some((w) => /Only the job record is removed/.test(w)))
+  assert.match(run(carriedPanel.blocks[0].command), /deleted job/)
+  assert.equal(existsSync(jobDir), false)
+  assert.deepEqual(there(far, 4), [true, true], 'the conversation stays')
+  for (const panel of [carriedPanel, buildBulkDeletePanel([carried])]) {
+    for (const block of panel.blocks) {
+      layJob()
+      run(block.command)
+      assert.equal(existsSync(jobDir), false, block.title)
+      assert.deepEqual(there(far, 4), [true, true], `${block.title} keeps the conversation`)
+    }
+  }
+
   // One machine per script, and a host that is a host.
   const here = { ...remoteCard(1), host: undefined, key: sid(1) } as BoardSession
   assert.throws(() => buildBulkDeletePanel([here, remoteCard(3)]), /different machines/)

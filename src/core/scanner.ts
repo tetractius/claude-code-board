@@ -326,18 +326,26 @@ async function recoverFinished(
  * copies count, and only a copy used after the job last changed: an answer
  * given to the job itself, through `claude attach`, makes it current again.
  *
+ * From 2.1.347 `claude --resume` on a job whose worker is gone reopens the
+ * conversation under its own id, not in a copy: a live interactive session
+ * then holds the job's session id, and Claude lists both. That counts too.
+ *
  * A job that is still working, with its worker alive, is left alone. It is
  * doing something, whatever was copied from it.
  */
 export function markContinued(sessions: BoardSession[], jobChangedAt: Map<string, number>): void {
   const copies = new Map<string, BoardSession[]>()
-  for (const s of sessions) {
-    if (!s.forkParentSessionId) continue
-    const list = copies.get(s.forkParentSessionId) ?? []
+  const resumed = new Map<string, BoardSession[]>()
+  const add = (map: Map<string, BoardSession[]>, id: string, s: BoardSession) => {
+    const list = map.get(id) ?? []
     list.push(s)
-    copies.set(s.forkParentSessionId, list)
+    map.set(id, list)
   }
-  if (copies.size === 0) return
+  for (const s of sessions) {
+    if (s.forkParentSessionId) add(copies, s.forkParentSessionId, s)
+    if (s.kind === 'interactive' && s.live && s.sessionId) add(resumed, s.sessionId, s)
+  }
+  if (copies.size === 0 && resumed.size === 0) return
 
   for (const job of sessions) {
     if (job.kind !== 'background' || TERMINAL_STATUS.has(job.status)) continue
@@ -345,18 +353,24 @@ export function markContinued(sessions: BoardSession[], jobChangedAt: Map<string
     const since = jobChangedAt.get(job.key)
     if (!since) continue
 
-    // Every copy descended from the job, newest use first.
+    // Every session carrying the job on - reopened as itself, or a copy
+    // descended from it - newest use first.
     const seen = new Set<string>()
     const queue = [job.sessionId, job.resumeSessionId].filter(Boolean)
     let latest: BoardSession | undefined
+    const consider = (s: BoardSession) => {
+      if (s.key === job.key) return
+      if (s.lastActivity > since && s.lastActivity > (latest?.lastActivity ?? 0)) latest = s
+    }
     while (queue.length) {
       const id = queue.shift()!
       if (seen.has(id)) continue
       seen.add(id)
+      for (const same of resumed.get(id) ?? []) consider(same)
       for (const copy of copies.get(id) ?? []) {
         if (copy.key === job.key) continue
         queue.push(copy.sessionId)
-        if (copy.lastActivity > since && copy.lastActivity > (latest?.lastActivity ?? 0)) latest = copy
+        consider(copy)
       }
     }
     if (!latest) continue

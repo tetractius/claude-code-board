@@ -316,6 +316,29 @@ try {
   // Resume on a job attaches to it. `--resume` would start yet another copy.
   assert.equal(buildResumeCommand(bySession(blocked)), `cd '/tmp/demo' && claude attach 'eeeeeeee'`)
   assert.match(buildResumeCommand(bySession(copy)), new RegExp(` && claude --resume '${copy}'$`))
+
+  /*
+   * From 2.1.347 `claude --resume` on a job with no worker reopens it under
+   * its own id, not in a copy. Claude lists both: the job, still blocked, and
+   * a live interactive session with the job's session id.
+   */
+  const asItself = uid('7')
+  conversation(asItself, Date.now() - 60_000)
+  const resumer = standIn()
+  writeFileSync(
+    join(home, 'agents.json'),
+    JSON.stringify([
+      jobFor('77777777', asItself, 'blocked', asked),
+      { pid: resumer, sessionId: asItself, cwd: '/tmp/demo', kind: 'interactive', name: 'colours', status: 'idle' },
+    ]),
+  )
+  const again = await scan({ claudeBin: claude, finishedLimit: 0 })
+  const jobCard = again.sessions.find((x) => x.kind === 'background' && x.sessionId === asItself)
+  const liveCard = again.sessions.find((x) => x.kind === 'interactive' && x.sessionId === asItself)
+  assert.equal(liveCard?.live, true)
+  assert.equal(jobCard?.status, 'continued')
+  assert.deepEqual(jobCard?.continuedIn, { sessionId: asItself, title: 'colours' })
+  assert.equal(jobCard?.needs, undefined, 'it no longer asks')
 } finally {
   for (const c of children) c.kill('SIGKILL')
   rmSync(home, { recursive: true, force: true })

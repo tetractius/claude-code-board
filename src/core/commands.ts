@@ -96,10 +96,20 @@ function declarations(s: BoardSession): string[] {
   return lines
 }
 
+/**
+ * A job whose conversation was reopened under its own id (see markContinued):
+ * the transcript is the live session's now, and only the job record is the
+ * job's to lose.
+ */
+function sharesConversation(s: BoardSession): boolean {
+  return !!s.jobId && !!s.sessionId && s.continuedIn?.sessionId === s.sessionId
+}
+
 /** What each block would remove, in the order it should happen. */
 function removals(s: BoardSession): string[] {
   const out: string[] = []
   if (s.jobId) out.push('rm -rf "$HOME/.claude/jobs/${JOB:?}"')
+  if (sharesConversation(s)) return out
   if (s.transcriptPath) out.push('rm -f "${TRANSCRIPT:?}"')
   /*
    * The session directory holds subagent transcripts and tool results. Since
@@ -129,9 +139,17 @@ export function buildGuardedDelete(s: BoardSession): string {
 
   // -E so the two-key alternation stays readable; inside double quotes the
   // parentheses and pipe are literal to the shell and alternation to grep.
-  const grepArgs = s.jobId
-    ? '-lE "\\"(jobId|parkedJobId)\\":\\"$JOB\\""'
-    : '-l "\\"sessionId\\":\\"$SESSION\\""'
+  //
+  // A job's conversation can be held under its session id by a process that
+  // never heard of the job - `claude --resume` on it - so that counts as in
+  // use too, unless only the job record is going (see sharesConversation).
+  const jobKeys = '\\"(jobId|parkedJobId)\\":\\"$JOB\\"'
+  const sessionKey = '\\"sessionId\\":\\"$SESSION\\"'
+  const grepArgs = !s.jobId
+    ? `-l "${sessionKey}"`
+    : s.sessionId && !sharesConversation(s)
+      ? `-lE "${jobKeys}|${sessionKey}"`
+      : `-lE "${jobKeys}"`
   const what = s.jobId ? 'job $JOB' : `session ${s.sessionId.slice(0, 8)}`
 
   return [
@@ -261,6 +279,12 @@ function localDeletePanel(s: BoardSession): DeletePanel {
         'uncommitted or unpushed work.',
     )
   }
+  if (sharesConversation(s)) {
+    warnings.push(
+      `Its conversation is open in ${s.continuedIn!.title} (${s.sessionId.slice(0, 8)}), under ` +
+        'the same id. Only the job record is removed; the conversation stays.',
+    )
+  }
   if (s.attachedPid) {
     warnings.push(
       `A terminal on ${s.where.label} (pid ${s.attachedPid}) is still attached ` +
@@ -301,7 +325,10 @@ function localDeletePanel(s: BoardSession): DeletePanel {
 function targetLines(sessions: BoardSession[]): string[] {
   return sessions
     .filter((s) => s.sessionId)
-    .map((s) => `${s.sessionId} ${s.jobId ?? '-'} ${s.live && s.pid ? s.pid : '-'}`)
+    .map(
+      (s) =>
+        `${s.sessionId} ${s.jobId ?? '-'} ${s.live && s.pid ? s.pid : '-'} ${sharesConversation(s) ? 'keep' : 'drop'}`,
+    )
 }
 
 function heredoc(lines: string[]): string[] {
@@ -320,15 +347,16 @@ export function buildBulkGuardedDelete(sessions: BoardSession[]): string {
   if (targets.length === 0) return '# Nothing selected.'
 
   return [
-    'while read -r SESSION JOB PID; do',
+    'while read -r SESSION JOB PID CONVO; do',
     '  [ -n "$SESSION" ] || continue',
+    '  HELD="\\"(jobId|parkedJobId)\\":\\"$JOB\\""',
+    '  [ "$CONVO" = keep ] || HELD="$HELD|\\"sessionId\\":\\"$SESSION\\""',
     '',
     '  BUSY=$(',
     '    [ "$PID" != "-" ] && ps -p "$PID" -o comm= 2>/dev/null | grep -qi claude \\',
     '      && printf \'%s \' "$PID"',
     '',
-    '    grep -lE "\\"(sessionId|jobId|parkedJobId)\\":\\"($SESSION|$JOB)\\"" \\',
-    '         "$HOME"/.claude/sessions/*.json 2>/dev/null \\',
+    '    grep -lE "$HELD" "$HOME"/.claude/sessions/*.json 2>/dev/null \\',
     "      | sed 's#.*/##; s#\\.json$##' \\",
     '      | while read -r pid; do',
     '          ps -p "$pid" -o comm= 2>/dev/null | grep -qi claude \\',
@@ -341,7 +369,7 @@ export function buildBulkGuardedDelete(sessions: BoardSession[]): string {
     '    continue',
     '  fi',
     '',
-    '  rm -f "$HOME"/.claude/projects/*/"$SESSION".jsonl',
+    '  [ "$CONVO" = keep ] || rm -f "$HOME"/.claude/projects/*/"$SESSION".jsonl',
     '  [ "$JOB" = "-" ] || rm -rf "$HOME/.claude/jobs/$JOB"',
     '  echo "deleted  $SESSION"',
     ...heredoc(targets),
@@ -354,9 +382,9 @@ export function buildBulkUnguardedDelete(sessions: BoardSession[]): string {
   if (targets.length === 0) return '# Nothing selected.'
 
   return [
-    'while read -r SESSION JOB PID; do',
+    'while read -r SESSION JOB PID CONVO; do',
     '  [ -n "$SESSION" ] || continue',
-    '  rm -f "$HOME"/.claude/projects/*/"$SESSION".jsonl',
+    '  [ "$CONVO" = keep ] || rm -f "$HOME"/.claude/projects/*/"$SESSION".jsonl',
     '  [ "$JOB" = "-" ] || rm -rf "$HOME/.claude/jobs/$JOB"',
     '  echo "deleted  $SESSION"',
     ...heredoc(targets),

@@ -135,8 +135,11 @@ export default function App() {
                     'this starts a second Claude on the same conversation. Quit that one ' +
                     'first, or switch to its terminal instead.',
                 s.continuedIn &&
-                  `Its conversation carried on in “${s.continuedIn.title}” ` +
-                    `(${s.continuedIn.sessionId.slice(0, 8)}). This opens the job as it was left.`,
+                  (s.continuedIn.sessionId === s.sessionId
+                    ? `Its conversation is open right now in “${s.continuedIn.title}”, under the ` +
+                      'same id: this starts a second Claude on it. Switch to that session instead.'
+                    : `Its conversation carried on in “${s.continuedIn.title}” ` +
+                      `(${s.continuedIn.sessionId.slice(0, 8)}). This opens the job as it was left.`),
                 s.needsRestart &&
                   (attach
                     ? `Running ${s.version}. \`claude respawn ${s.jobId}\` restarts it on the ` +
